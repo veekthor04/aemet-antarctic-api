@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -24,3 +24,11 @@ class ApiSettings(BaseSettings):
     @classmethod
     def _any_case(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+
+class MigrationSettings(BaseSettings):
+    """The migration command's settings: the database it migrates."""
+
+    model_config = SettingsConfigDict(frozen=True)
+
+    database_url: SecretStr

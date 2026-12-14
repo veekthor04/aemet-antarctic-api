@@ -24,6 +24,8 @@ RUN useradd --system --no-create-home --uid 10001 app
 COPY --from=build /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 WORKDIR /app
+# `alembic upgrade head` (compose's `migrate`) reads it; the migrations ship in the package.
+COPY alembic.ini ./
 USER app
 EXPOSE 8000
 CMD ["python", "-m", "aemet_antarctic.entrypoints.api"]

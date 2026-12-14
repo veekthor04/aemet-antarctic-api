@@ -11,6 +11,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
+from types import MappingProxyType
 from typing import Final, NoReturn
 
 import anyio
@@ -45,6 +46,24 @@ class MonthFetch:
     empty: frozenset[StationId]
     retry_after: timedelta | None
 
+    def __post_init__(self) -> None:
+        # A read-only copy: the caller's dict could change after the checks below.
+        object.__setattr__(self, "names", MappingProxyType(dict(self.names)))
+        with_rows = {o.station_id for o in self.observations}
+        if with_rows & self.empty:
+            raise ValueError("a station is both empty and with rows")
+        if not self.names.keys() <= with_rows:
+            raise ValueError("a name is given for a station without rows")
+        if not all(isinstance(station, StationId) for station in self.stations):
+            raise ValueError("every station must be a supported StationId")
+        if not self.stations:
+            raise ValueError("the fetch covers no station")
+
+    @property
+    def stations(self) -> frozenset[StationId]:
+        """Every station the fetch answers for, with rows or checked and empty."""
+        return frozenset(o.station_id for o in self.observations) | self.empty
+
 
 def new_client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
     """The process's one AEMET client, with explicit timeouts; it never follows redirects."""
@@ -66,6 +85,8 @@ async def fetch_month(
     `now` is the caller's aware UTC time, used only to turn an HTTP-date `Retry-After` into a wait.
     A requested station absent from a successful answer is reported as empty.
     """
+    if not stations:  # refused before any request, which would spend a quota slot
+        raise ValueError("fetch_month needs at least one station")
     if not HEADER_VALUE.fullmatch(api_key):  # httpx would quote a bad value, key and all
         raise AemetAuthError("the API key is not a valid header value (visible ASCII only)")
     ids = ",".join(station for station in StationId if station in stations)

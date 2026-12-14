@@ -1,7 +1,8 @@
-# Only what the image build reads: pyproject.toml, uv.lock, README.md and src/.
+# Only what the image build reads: pyproject.toml, uv.lock, README.md, alembic.ini and src/.
 *
 !pyproject.toml
 !uv.lock
 !README.md
+!alembic.ini
 !src/
 **/__pycache__

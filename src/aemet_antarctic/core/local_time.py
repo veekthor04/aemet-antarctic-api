@@ -11,6 +11,11 @@ from zoneinfo import ZoneInfo
 MADRID: Final = ZoneInfo("Europe/Madrid")
 
 
+def is_utc(instant: datetime) -> bool:
+    """Aware with a zero offset; a naive value's offset is None."""
+    return instant.utcoffset() == timedelta(0)
+
+
 class TimeInputError(Exception):
     """Base for a request time that can't be resolved to one instant."""
 
@@ -84,12 +89,15 @@ class TimeRange:
     start: datetime
     end: datetime
 
+    def __post_init__(self) -> None:
+        if not (is_utc(self.start) and is_utc(self.end)):
+            raise ValueError("a TimeRange holds aware UTC instants")
+        if self.end <= self.start:
+            raise EmptyRangeError(
+                f"end {self.end.isoformat()} does not follow start {self.start.isoformat()}"
+            )
+
     @classmethod
     def resolve(cls, start: datetime, end: datetime) -> Self:
         """Resolve both bounds with `to_utc`; `EmptyRangeError` unless `end` is after `start`."""
-        resolved = cls(to_utc(start), to_utc(end))
-        if resolved.end <= resolved.start:
-            raise EmptyRangeError(
-                f"end {end.isoformat()} does not follow start {start.isoformat()}"
-            )
-        return resolved
+        return cls(to_utc(start), to_utc(end))

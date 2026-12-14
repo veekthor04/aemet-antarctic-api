@@ -129,11 +129,10 @@ Dates: YYYY-MM-DDTHH:MM:SSUTC</code></pre>
   core/          # pure time, aggregation, request rules, due-window selection
   adapters/
     aemet/       # envelope/download, parsing, pacing
-    db/          # models, concrete SQLAlchemy functions, migrations
+    db/          # models, concrete SQLAlchemy functions, migrations (env.py: the alembic command's entrypoint)
   entrypoints/
     api/         # HTTP models, routes, health, error translation
     sync.py      # scheduled/manual orchestration
-    migrate.py
   settings.py
   logging.py</code></pre>
 <p>The core uses plain functions and typed values. Pydantic validates external boundaries; SQLAlchemy statements run on async connections and return plain rows, without per-record ORM hydration. Alembic owns schema migrations. Entrypoints own resource lifetime and orchestration. Interfaces and factories are introduced only when more than one implementation or a concrete testing boundary needs them.</p>

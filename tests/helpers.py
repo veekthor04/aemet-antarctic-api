@@ -6,12 +6,21 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import ClassVar
 
+import psycopg
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
+# Only what reaching the Docker daemon needs; none of the developer's settings for the app.
+DOCKER_VARIABLES = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
+
+
+def docker_env() -> dict[str, str]:
+    return {name: os.environ[name] for name in DOCKER_VARIABLES if name in os.environ}
 
 
 def run_child_pytest(
@@ -120,3 +129,63 @@ def copy_repository(destination: Path) -> Path:
 def at(text: str) -> datetime:
     """A datetime written as ISO 8601 text; naive unless the text has an offset."""
     return datetime.fromisoformat(text)
+
+
+def docker(*args: str) -> str:
+    """Run a docker command; its output, or an AssertionError with Docker's message."""
+    result = subprocess.run(
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        env=docker_env(),
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, f"docker {args[0]} failed: {result.stderr.strip()}"
+    return result.stdout.strip()
+
+
+@dataclass(frozen=True, slots=True)
+class Postgres:
+    """The test PostgreSQL server: user and password `test`, reached on a localhost port."""
+
+    IMAGE: ClassVar[str] = "postgres:18"
+
+    port: int
+
+    def dsn(self, database: str) -> str:
+        """A libpq connection string, for psycopg."""
+        return f"postgresql://test:test@127.0.0.1:{self.port}/{database}"
+
+    def url(self, database: str) -> str:
+        """A SQLAlchemy URL, as `DATABASE_URL` gives it."""
+        return self.dsn(database).replace("postgresql://", "postgresql+psycopg://", 1)
+
+    def new_database(self, name: str) -> str:
+        """Create an empty database; its SQLAlchemy URL."""
+        with psycopg.connect(self.dsn("postgres"), autocommit=True) as admin:
+            admin.execute(
+                psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(name))
+            )
+        return self.url(name)
+
+
+def migrated_database(postgres: Postgres, name: str) -> str:
+    """Create a database and run `alembic upgrade head` on it; its SQLAlchemy URL."""
+    url = postgres.new_database(name)
+    result = run_alembic(url, "upgrade", "head")
+    assert result.returncode == 0, result.stderr
+    return url
+
+
+def run_alembic(database_url: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the `alembic` command from the repository root with only `DATABASE_URL` set."""
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        capture_output=True,
+        text=True,
+        cwd=REPO,
+        env={"DATABASE_URL": database_url},
+        timeout=120,
+        check=False,
+    )

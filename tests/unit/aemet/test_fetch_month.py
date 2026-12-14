@@ -441,6 +441,17 @@ async def test_malformed_key_is_rejected_before_any_request() -> None:
 
 
 @pytest.mark.anyio
+async def test_empty_station_selection_is_refused_before_any_request() -> None:
+    requests, transport = aemet(ok(fixture("envelope_success.json")))
+
+    async with new_client(transport) as client:
+        with pytest.raises(ValueError, match="at least one station"):
+            await fetch_month(client, KEY, JANUARY, (), now=NOW)
+
+    assert requests == []
+
+
+@pytest.mark.anyio
 async def test_transport_error_traceback_holds_no_key() -> None:
     def leak(request: httpx.Request) -> httpx.Response:
         raise httpx.LocalProtocolError(f"Illegal header value {KEY!r}", request=request)
@@ -467,3 +478,35 @@ async def test_body_of_a_failed_response_is_never_read() -> None:
         await fetch(transport)
 
     assert read == []
+
+
+AT_NOON = datetime(2026, 1, 10, 12, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("observations", "names", "empty", "refusal"),
+    [
+        ((Observation(JCI, AT_NOON, 1.0, 2.0, 3.0),), {JCI: "JCI"}, frozenset({JCI}), "both empty"),
+        ((), {GDC: "GdC"}, frozenset({JCI}), "a name is given for a station without rows"),
+        ((), {}, frozenset({"89099"}), "supported StationId"),
+        ((), {}, frozenset(), "no station"),
+    ],
+    ids=["empty and with rows", "name without rows", "unsupported station", "no station"],
+)
+def test_month_fetch_refuses_inconsistent_stations(
+    observations: tuple[Observation, ...],
+    names: dict[StationId, str],
+    empty: frozenset[StationId],
+    refusal: str,
+) -> None:
+    with pytest.raises(ValueError, match=refusal):
+        MonthFetch(observations, names, empty, None)
+
+
+def test_month_fetch_keeps_its_names_when_the_callers_dict_changes() -> None:
+    names = {JCI: "JCI"}
+    fetch = MonthFetch((Observation(JCI, AT_NOON, 1.0, 2.0, 3.0),), names, frozenset({GDC}), None)
+
+    names[GDC] = "GdC"
+
+    assert dict(fetch.names) == {JCI: "JCI"}
