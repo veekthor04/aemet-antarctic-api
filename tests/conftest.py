@@ -1,6 +1,7 @@
 """Test harness: network only to localhost, no skips, a server time zone fixture, Hypothesis.
 
-Child pytest runs load this module with `-p tests.conftest` to get the same guards.
+Child pytest runs load this module with `-p tests.conftest` to get the same guards. The opt-in
+live run (`-m live`) is the one run allowed past localhost.
 """
 
 import ipaddress
@@ -58,12 +59,13 @@ def _guard_network(event: str, args: tuple[Any, ...]) -> None:
             _refuse_unless_local(address[0], f"name lookup of {address!r}")
 
 
-def pytest_configure() -> None:
-    """Guard the network for the whole run, collection included.
+def pytest_configure(config: pytest.Config) -> None:
+    """Guard the network for the whole run, collection included, except the opt-in live run.
 
     An audit hook can't be removed, so it is installed once per process and stays for its life.
     """
-    sys.addaudithook(_guard_network)
+    if config.option.markexpr != "live":
+        sys.addaudithook(_guard_network)
 
 
 def _fail_if_skipped[R: (pytest.TestReport, pytest.CollectReport)](report: R) -> R:

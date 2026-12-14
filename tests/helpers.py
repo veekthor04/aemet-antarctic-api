@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def run_child_pytest(
-    source: str, directory: Path, env: Mapping[str, str] | None = None
+    source: str, directory: Path, *args: str, env: Mapping[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run `source` as a test module in a child pytest with this repository's configuration.
 
@@ -37,6 +37,7 @@ def run_child_pytest(
             "no:randomly",
             "-p",
             "no:cacheprovider",
+            *args,
             str(probe),
         ],
         capture_output=True,

@@ -5,7 +5,9 @@ description = "Historical weather data from AEMET's Spanish Antarctic stations, 
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "anyio>=4.16.0",
     "fastapi>=0.168.0",
+    "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
     "uvicorn>=0.56.0",
 ]
@@ -19,9 +21,7 @@ required-version = "==0.12.3"
 
 [dependency-groups]
 dev = [
-    "anyio>=4.16.0",
     "coverage>=7.18.0",
-    "httpx>=0.29.0",
     "hypothesis>=6.173.3",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
@@ -62,7 +62,9 @@ files = ["src", "tests"]
 
 [tool.pytest]
 minversion = "9.2"
-addopts = ["-ra", "--import-mode=importlib"]
+# The live AEMET check is deselected unless asked for: `uv run --locked pytest -m live`.
+addopts = ["-ra", "--import-mode=importlib", "-m", "not live"]
+markers = ["live: calls the real AEMET service; needs AEMET_API_KEY and the network"]
 testpaths = ["tests"]
 strict_config = true
 strict_markers = true
