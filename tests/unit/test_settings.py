@@ -1,4 +1,4 @@
-"""API settings: validated values, and the database URL never shown."""
+"""API and sync settings: validated values, and the database URL and AEMET key never shown."""
 
 import logging
 from datetime import date
@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 from pydantic import ValidationError
 
-from aemet_antarctic.settings import ApiSettings, LogLevel
+from aemet_antarctic.settings import ApiSettings, LogLevel, SyncSettings, parse_month
 from tests.helpers import clear_environment
 
 DATABASE_URL = "postgresql+psycopg://user:password@db:5432/store"
@@ -101,3 +101,82 @@ def test_aemet_key_never_reaches_api_settings(
 
     assert "secret-value" not in repr(settings) + str(settings.model_dump()) + caplog.text
     assert not any("key" in field for field in ApiSettings.model_fields)
+
+
+SYNC_KEY = "sync-key-not-real"
+
+
+@pytest.fixture
+def sync_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the sync requires: the database and the AEMET key."""
+    monkeypatch.setenv("AEMET_API_KEY", SYNC_KEY)
+
+
+@pytest.mark.usefixtures("sync_environment")
+def test_sync_settings_read_the_key_the_store_and_the_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HISTORY_START", "2025-10")
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+
+    settings = SyncSettings()
+
+    assert settings.aemet_api_key.get_secret_value() == SYNC_KEY
+    assert settings.database_url.get_secret_value() == DATABASE_URL
+    assert (settings.history_start, settings.log_level) == (date(2025, 10, 1), LogLevel.DEBUG)
+    assert SYNC_KEY not in repr(settings) + str(settings.model_dump())
+
+
+def test_sync_settings_require_the_key() -> None:
+    with pytest.raises(ValidationError, match="aemet_api_key"):
+        SyncSettings()
+
+
+def test_sync_settings_refuse_an_empty_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AEMET_API_KEY", "")
+
+    with pytest.raises(ValidationError, match="aemet_api_key"):
+        SyncSettings()
+
+
+@pytest.mark.usefixtures("sync_environment")
+@pytest.mark.parametrize("value", ["2025-10-15", "2025-13", "1988-05", "9999-12"])
+@pytest.mark.parametrize("settings_class", [ApiSettings, SyncSettings])
+def test_history_start_rule_is_shared(
+    monkeypatch: pytest.MonkeyPatch, settings_class: type[ApiSettings | SyncSettings], value: str
+) -> None:
+    monkeypatch.setenv("HISTORY_START", value)
+
+    with pytest.raises(ValidationError, match="history_start"):
+        settings_class()
+
+
+def test_parse_month_reads_one_month() -> None:
+    assert parse_month("2025-10") == date(2025, 10, 1)
+
+
+@pytest.mark.parametrize("text", ["2025-13", "2025-00", "25-10", "2025-10-01", " 2025-10"])
+def test_parse_month_refuses_anything_else(text: str) -> None:
+    with pytest.raises(ValueError, match="YYYY-MM"):
+        parse_month(text)
+
+
+SECRET_DATABASE_URL = "postgresql+psycopg://u:fake-pw@db/s"  # noqa: S105  # made up; short, so pydantic shows it whole
+
+
+@pytest.mark.parametrize(
+    ("missing", "secret"),
+    [("DATABASE_URL", SYNC_KEY), ("AEMET_API_KEY", "fake-pw")],
+)
+def test_refused_sync_settings_never_show_a_secret(
+    monkeypatch: pytest.MonkeyPatch, missing: str, secret: str
+) -> None:
+    # A missing field's error would otherwise quote every value read, the other secret included.
+    monkeypatch.setenv("DATABASE_URL", SECRET_DATABASE_URL)
+    monkeypatch.setenv("AEMET_API_KEY", SYNC_KEY)
+    monkeypatch.delenv(missing)
+
+    with pytest.raises(ValidationError, match=missing.lower()) as refused:
+        SyncSettings()
+
+    assert secret not in str(refused.value)
