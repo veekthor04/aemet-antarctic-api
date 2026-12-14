@@ -27,6 +27,7 @@ async def test_main_serves_app_with_log_level_from_environment(
 ) -> None:
     clear_environment(monkeypatch)
     monkeypatch.setenv("LOG_LEVEL", "Warning")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:password@db:5432/store")
     starts: list[ServerStart] = []
 
     def record_start(app: FastAPI, *, host: str, port: int, log_level: str) -> None:

@@ -201,3 +201,25 @@ def test_run_ignores_the_shells_libpq_variables(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stdout
+
+
+API_SETTINGS = """
+from datetime import date
+
+from tests.helpers import api_settings
+
+def test_probe() -> None:
+    settings = api_settings("postgresql+psycopg://test:test@127.0.0.1/store")
+    assert (settings.history_start, settings.raw_limit_days) == (date(2025, 1, 1), 31)
+    assert settings.log_level == "INFO"
+"""
+
+
+def test_api_test_settings_ignore_the_shell(tmp_path: Path) -> None:
+    result = run_child_pytest(
+        API_SETTINGS,
+        tmp_path,
+        env={"RAW_LIMIT_DAYS": "7", "HISTORY_START": "2030-01", "LOG_LEVEL": "DEBUG"},
+    )
+
+    assert result.returncode == 0, result.stdout

@@ -4,12 +4,12 @@ import httpx
 import pytest
 
 from aemet_antarctic.entrypoints.api.app import create_app
-from aemet_antarctic.settings import ApiSettings, LogLevel
+from tests.helpers import api_settings
 
 
 @pytest.mark.anyio
 async def test_live_returns_ok() -> None:
-    app = create_app(ApiSettings(log_level=LogLevel.INFO))
+    app = create_app(api_settings("postgresql+psycopg://unused"))
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test", trust_env=False

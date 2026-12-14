@@ -189,6 +189,16 @@ def test_time_range_end_must_follow_start(start: datetime, end: datetime) -> Non
         TimeRange.resolve(start, end)
 
 
+def test_empty_range_error_carries_its_utc_bounds() -> None:
+    with pytest.raises(EmptyRangeError) as raised:
+        TimeRange.resolve(at("2026-07-01T14:00:00"), at("2026-07-01T11:00:00Z"))
+
+    assert (raised.value.start, raised.value.end) == (
+        at("2026-07-01T12:00:00Z"),
+        at("2026-07-01T11:00:00Z"),
+    )
+
+
 def test_time_range_built_directly_must_end_after_its_start() -> None:
     with pytest.raises(EmptyRangeError):
         TimeRange(at("2026-07-01T12:00:00Z"), at("2026-07-01T12:00:00Z"))

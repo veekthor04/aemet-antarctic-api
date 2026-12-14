@@ -5,6 +5,7 @@ Needs Docker and the images `./scripts/prepare.sh` builds; without them it fails
 
 import contextlib
 import http.server
+import json
 import os
 import subprocess
 import threading
@@ -167,6 +168,39 @@ def test_stack_migrates_then_serves_liveness(stack: Stack) -> None:
     assert host_port.startswith("127.0.0.1:")
     assert stack.compose("exec", "-T", "api", "id", "-u") != "0"
     assert stack.compose("exec", "-T", "api", "find", "/app", "-name", "test_health.py") == ""
+
+
+def test_measurements_answers_from_the_store(stack: Stack) -> None:
+    base_url = f"http://{stack.compose('port', 'api', '8000')}"
+    wait_for_liveness(base_url, within_seconds=30)
+
+    response = httpx.get(
+        f"{base_url}/v1/measurements",
+        params={"station": "89064", "start": "2025-10-01T00:00:00Z", "end": "2025-10-02T00:00:00Z"},
+        timeout=10,
+        trust_env=False,
+    )
+
+    assert (response.status_code, response.json()["code"]) == (503, "data_not_ready")
+
+
+def range_settings(stack: Stack) -> dict[str, str | None]:
+    """The range settings compose gives the `api` container, from the resolved config."""
+    environment = json.loads(stack.compose("config", "--format", "json"))["services"]["api"][
+        "environment"
+    ]
+    return {name: environment.get(name) for name in ("HISTORY_START", "RAW_LIMIT_DAYS")}
+
+
+def test_api_receives_the_operators_range_settings() -> None:
+    stack = Stack()
+    stack.env |= {"HISTORY_START": "2010-01", "RAW_LIMIT_DAYS": "7"}
+
+    assert range_settings(stack) == {"HISTORY_START": "2010-01", "RAW_LIMIT_DAYS": "7"}
+
+
+def test_range_settings_default_for_a_quick_local_run() -> None:
+    assert range_settings(Stack()) == {"HISTORY_START": "2025-01", "RAW_LIMIT_DAYS": "31"}
 
 
 def test_stack_leaves_no_image_behind() -> None:
