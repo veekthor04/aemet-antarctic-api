@@ -128,6 +128,7 @@ One way to do each recurring thing. Copy the existing pattern; a new one needs i
 - **Database:** SQLAlchemy 2.0 async on psycopg 3. Typed declarative models in `adapters/db/` define the schema and Alembic migrates it. Queries are SQLAlchemy statements (`select`, PostgreSQL `insert(...).on_conflict_do_update`) run on an `AsyncConnection`; reads select columns, never ORM objects; no raw SQL strings; each transaction has one owner, the caller that opens it, and rows and progress that must agree are committed together.
 - **Time:** aware UTC instants inside the code; ranges are half-open (`start <= t < end`); calendar buckets are built in Europe/Madrid with `zoneinfo`, never as fixed 24-hour steps.
 - **HTTP client:** one shared `httpx.AsyncClient` per process with explicit timeouts; retries only on named statuses, capped, with backoff that honours `Retry-After`; the API key is sent only to AEMET's host.
+- **Constants:** typed `Final` at the top of the module that uses them; values shared across layers (station ids, for example) live in `core/`. No `constants.py`, and no setting for a value no operator needs to change.
 - **Reuse:** before writing a helper, search for one (`grep -rn`) and check what the installed dependencies already provide; extend what exists before adding. The same logic in two places is a bug.
 
 ## Tests
