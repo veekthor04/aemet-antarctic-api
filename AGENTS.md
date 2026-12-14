@@ -145,3 +145,4 @@ One way to do each recurring thing. Copy the existing pattern; a new one needs i
 ## Gotchas
 
 When a trap costs a run (a wrong fix, a flaky check, a misleading tool), add one line here with the date: what to do, not the story.
+- 2026-12-14: never prune or remove Docker images, build caches or volumes beyond this repository's own (no `docker builder prune -a`, `docker system prune`); clean up only what you created, by name.
