@@ -203,6 +203,33 @@ def test_range_settings_default_for_a_quick_local_run() -> None:
     assert range_settings(Stack()) == {"HISTORY_START": "2025-01", "RAW_LIMIT_DAYS": "31"}
 
 
+def sync_settings(stack: Stack) -> dict[str, str | None]:
+    """The settings compose gives the one-shot `sync` container, from the resolved config."""
+    config = json.loads(stack.compose("--profile", "sync", "config", "--format", "json"))
+    environment = config["services"].get("sync", {}).get("environment", {})
+    return {name: environment.get(name) for name in ("AEMET_API_KEY", "HISTORY_START")}
+
+
+def test_sync_receives_the_key_and_history_from_the_environment() -> None:
+    stack = Stack()
+    stack.env |= {"AEMET_API_KEY": "compose-test-key-not-real", "HISTORY_START": "2025-10"}
+
+    assert sync_settings(stack) == {
+        "AEMET_API_KEY": "compose-test-key-not-real",
+        "HISTORY_START": "2025-10",
+    }
+
+
+def test_sync_without_a_key_gets_an_empty_one_refused_at_startup() -> None:
+    assert sync_settings(Stack()) == {"AEMET_API_KEY": "", "HISTORY_START": "2025-01"}
+
+
+def test_plain_up_never_starts_the_sync() -> None:
+    services = json.loads(Stack().compose("config", "--format", "json"))["services"]
+
+    assert set(services) == {"api", "migrate", "db"}
+
+
 def test_stack_leaves_no_image_behind() -> None:
     with running(Stack()) as stack:
         assert stack.images() != ""

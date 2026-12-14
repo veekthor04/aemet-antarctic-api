@@ -2,7 +2,7 @@
 
 `new_client` lowers the `httpx` and `httpcore` loggers to WARNING for the whole process: httpx logs
 every request URL at INFO and httpcore logs response headers (a redirect's `Location`) at DEBUG,
-and the download URL is a signed link. It lives here until the sync has logging.
+and the download URL is a signed link. It lives here so every process using the client gets it.
 """
 
 import logging
@@ -34,6 +34,7 @@ TIMEOUT: Final = httpx.Timeout(30.0, connect=5.0)
 MAX_ENVELOPE_BYTES: Final = 64 * 1024
 MAX_DOWNLOAD_BYTES: Final = 50 * 1024 * 1024  # about ten times the largest month seen
 HEADER_VALUE: Final = re.compile(r"[!-~]+")
+LONGEST_SECONDS: Final = timedelta.max // timedelta(seconds=1)
 DEADLINE_SECONDS: Final = 120.0  # the whole call; about 100 times a full month's download
 
 
@@ -199,7 +200,10 @@ def _retry_after(response: httpx.Response, now: datetime) -> timedelta | None:
         return None
     try:
         wait = (
-            timedelta(seconds=int(value)) if value.isdigit() else parsedate_to_datetime(value) - now
+            # Too long for a timedelta is still a (very) long wait, not an unreadable one.
+            timedelta(seconds=min(int(value), LONGEST_SECONDS))
+            if value.isdigit()
+            else parsedate_to_datetime(value) - now
         )
     except TypeError, ValueError, OverflowError:  # unreadable: RFC 9110 lets us ignore it
         return None

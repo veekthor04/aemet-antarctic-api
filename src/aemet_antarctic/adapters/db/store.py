@@ -7,7 +7,13 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aemet_antarctic.adapters.aemet.client import MonthFetch
-from aemet_antarctic.adapters.db.models import ObservationRow, Station, StationMonth
+from aemet_antarctic.adapters.db.models import (
+    SOURCE_STATE_KEY,
+    ObservationRow,
+    SourceState,
+    Station,
+    StationMonth,
+)
 from aemet_antarctic.core.observations import Field, MonthWindow
 
 
@@ -92,3 +98,12 @@ def _check_cutoff(
         raise ValueError("checked_until must not be after now")
     if any(not window.start <= o.observed_at < cutoff for o in fetch.observations):
         raise ValueError("every observation must be in [window start, checked_until)")
+
+
+async def save_cooldown(conn: AsyncConnection, until: datetime) -> None:
+    """Record AEMET's long pause: no run calls AEMET before `until`, across restarts."""
+    await conn.execute(
+        update(SourceState)
+        .where(SourceState.id == SOURCE_STATE_KEY)
+        .values(upstream_not_before=until)
+    )

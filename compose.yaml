@@ -27,6 +27,22 @@ services:
       db:
         condition: service_healthy
 
+  # The same image, run once on demand: `docker compose run --rm sync`. The profile keeps a plain
+  # `docker compose up` from starting it; `run` enables it. The key comes only from `.env`.
+  sync:
+    build: .
+    profiles: ["sync"]
+    command: ["python", "-m", "aemet_antarctic.entrypoints.sync", "once"]
+    environment:
+      <<: *database-url
+      # Empty when unset: the sync refuses it at startup, naming `aemet_api_key`.
+      AEMET_API_KEY: ${AEMET_API_KEY:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HISTORY_START: ${HISTORY_START:-2025-01}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   db:
     image: postgres:18
     environment:

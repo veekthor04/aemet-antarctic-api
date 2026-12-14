@@ -221,6 +221,20 @@ async def test_success_reports_the_longest_wait_asked_for() -> None:
             id="estado-429-unreadable-wait",
         ),
         pytest.param(
+            httpx.Response(429, headers={"Retry-After": "300000000000"}),
+            None,
+            AemetRateLimitedError,
+            timedelta(seconds=300000000000),
+            id="http-429-wait-past-the-calendar",
+        ),
+        pytest.param(
+            httpx.Response(429, headers={"Retry-After": "9" * 30}),
+            None,
+            AemetRateLimitedError,
+            timedelta(days=999999999, seconds=86399),  # the longest whole-second timedelta
+            id="http-429-wait-past-timedelta",
+        ),
+        pytest.param(
             ok(envelope()),
             httpx.Response(429, headers={"Retry-After": "5"}),
             AemetRateLimitedError,

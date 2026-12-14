@@ -7,7 +7,13 @@ from datetime import datetime
 from sqlalchemy import RowMapping, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from aemet_antarctic.adapters.db.models import ObservationRow, Station, StationMonth
+from aemet_antarctic.adapters.db.models import (
+    SOURCE_STATE_KEY,
+    ObservationRow,
+    SourceState,
+    Station,
+    StationMonth,
+)
 from aemet_antarctic.core.local_time import TimeRange
 from aemet_antarctic.core.observations import Field, MonthWindow, StationId
 
@@ -74,3 +80,17 @@ async def read_observations(
         .order_by(o.observed_at)
     )
     return rows.mappings().all()
+
+
+async def read_success_times(conn: AsyncConnection) -> dict[tuple[StationId, datetime], datetime]:
+    """Every ledger row's `last_success_at`, keyed by `(station, month_start)`."""
+    m = StationMonth
+    rows = await conn.execute(select(m.station_id, m.month_start, m.last_success_at))
+    return {(StationId(row.station_id), row.month_start): row.last_success_at for row in rows}
+
+
+async def read_cooldown(conn: AsyncConnection) -> datetime | None:
+    """The instant before which AEMET asked not to be called, if any."""
+    return await conn.scalar(
+        select(SourceState.upstream_not_before).where(SourceState.id == SOURCE_STATE_KEY)
+    )
