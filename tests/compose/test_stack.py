@@ -1,4 +1,4 @@
-"""The compose stack starts from a clean clone, with no `.env`, and serves liveness.
+"""The compose stack starts from a clean clone, with no `.env`, migrates, then serves liveness.
 
 Needs Docker and the images `./scripts/prepare.sh` builds; without them it fails, never skips.
 """
@@ -11,21 +11,16 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 import pytest
 
-from tests.helpers import REPO
+from tests.helpers import REPO, docker, docker_env
 
-# Only what reaching the Docker daemon needs; none of the developer's settings for the app.
-DOCKER_VARIABLES = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG")
 # The Dockerfile's `deps` stage, built and tagged by ./scripts/prepare.sh with the network.
 DEPS_IMAGE = "aemet-antarctic-deps"
-
-
-def docker_env() -> dict[str, str]:
-    return {name: os.environ[name] for name in DOCKER_VARIABLES if name in os.environ}
 
 
 def build_offline(context: Path, tag: str) -> None:
@@ -61,6 +56,7 @@ class Stack:
         self.project = f"aemet-antarctic-test-{uuid.uuid4().hex[:8]}"
         self.env = docker_env()
         self.env["API_PUBLISHED_PORT"] = "0"  # Docker picks a free host port
+        self.tags: list[str] = []  # only the image names this run created, so only these go
 
     def compose(self, *args: str, timeout: float = 60) -> str:
         result = subprocess.run(
@@ -85,22 +81,27 @@ class Stack:
         return result.stdout.strip()
 
     def start(self) -> None:
-        build_offline(REPO, f"{self.project}-api")  # the image compose expects for `api`
+        # One build, under the two names compose expects for `api` and `migrate`.
+        build_offline(REPO, f"{self.project}-api")
+        self.tags.append(f"{self.project}-api")
+        docker("tag", f"{self.project}-api", f"{self.project}-migrate")
+        self.tags.append(f"{self.project}-migrate")
         self.compose("up", "--detach", "--no-build", timeout=300)
 
     def remove(self) -> None:
-        """Remove the containers and volumes, then the image `start` built for the project."""
+        """Remove the containers and volumes, then the image names `start` created."""
         self.compose("down", "--volumes", "--remove-orphans", timeout=120)
-        subprocess.run(
-            ["docker", "image", "rm", f"{self.project}-api"],
-            capture_output=True,
-            env=self.env,
-            timeout=60,
-            check=True,
-        )
+        if self.tags:
+            docker("image", "rm", *self.tags)
+
+    def state(self, service: str, field: str) -> str:
+        """A field of the service's container state, such as `ExitCode` or `StartedAt`."""
+        container = self.compose("ps", "--all", "--quiet", service)
+        assert container, f"the stack has no {service} container"
+        return docker("inspect", "--format", f"{{{{.State.{field}}}}}", container)
 
     def images(self) -> str:
-        """The project's images (its built api image) still on the Docker host."""
+        """The project's images (its built api and migrate images) still on the Docker host."""
         result = subprocess.run(
             ["docker", "images", "--quiet", "--filter", f"reference={self.project}-*"],
             capture_output=True,
@@ -146,12 +147,23 @@ def wait_for_liveness(base_url: str, within_seconds: float) -> httpx.Response:
             time.sleep(0.5)
 
 
-def test_stack_serves_liveness(stack: Stack) -> None:
+def test_stack_migrates_then_serves_liveness(stack: Stack) -> None:
     host_port = stack.compose("port", "api", "8000")
 
     response = wait_for_liveness(f"http://{host_port}", within_seconds=30)
 
     assert (response.status_code, response.json()) == (200, {"status": "ok"})
+    assert (stack.state("migrate", "Status"), stack.state("migrate", "ExitCode")) == ("exited", "0")
+    migrated = datetime.fromisoformat(stack.state("migrate", "FinishedAt"))
+    assert migrated <= datetime.fromisoformat(stack.state("api", "StartedAt"))
+    tables = stack.compose(
+        "exec", "-T", "db", "psql", "--username", "aemet_antarctic", "--dbname", "aemet_antarctic",
+        "--tuples-only", "--no-align",
+        "--command", "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+    )  # fmt: skip
+    assert tables.split() == [
+        "alembic_version", "observations", "source_state", "station_months", "stations"
+    ]  # fmt: skip
     assert host_port.startswith("127.0.0.1:")
     assert stack.compose("exec", "-T", "api", "id", "-u") != "0"
     assert stack.compose("exec", "-T", "api", "find", "/app", "-name", "test_health.py") == ""

@@ -5,10 +5,13 @@ description = "Historical weather data from AEMET's Spanish Antarctic stations, 
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "alembic>=1.20.1",
     "anyio>=4.16.0",
     "fastapi>=0.168.0",
     "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
+    "sqlalchemy[asyncio]>=2.1.10",
     "uvicorn>=0.56.0",
 ]
 
@@ -58,6 +61,8 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S", "DTZ", "PT", "RUF", "TI
 
 [tool.mypy]
 strict = true
+# Knows that settings fields come from the environment, not from `__init__` arguments.
+plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [tool.pytest]

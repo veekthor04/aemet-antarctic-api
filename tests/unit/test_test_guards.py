@@ -183,3 +183,21 @@ def test_live_run_may_reach_the_network(tmp_path: Path) -> None:
     result = run_child_pytest(LIVE, tmp_path, "-m", "live")
 
     assert result.returncode == 0, result.stdout
+
+
+LIBPQ_ENVIRONMENT = """
+import os
+
+def test_probe() -> None:
+    assert [name for name in os.environ if name.startswith("PG")] == []
+"""
+
+
+def test_run_ignores_the_shells_libpq_variables(tmp_path: Path) -> None:
+    result = run_child_pytest(
+        LIBPQ_ENVIRONMENT,
+        tmp_path,
+        env={"PGOPTIONS": "-c timezone=Asia/Tokyo", "PGHOST": "elsewhere.invalid"},
+    )
+
+    assert result.returncode == 0, result.stdout

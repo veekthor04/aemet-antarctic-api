@@ -1,19 +1,25 @@
-"""Test harness: network only to localhost, no skips, a server time zone fixture, Hypothesis.
+"""Test harness: network only to localhost, no skips, server time zones, Hypothesis, PostgreSQL.
 
 Child pytest runs load this module with `-p tests.conftest` to get the same guards. The opt-in
 live run (`-m live`) is the one run allowed past localhost.
 """
 
 import ipaddress
+import os
 import socket
 import sys
 import time
+import uuid
 import zoneinfo
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from typing import Any
 
 import pytest
 from hypothesis import settings
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from aemet_antarctic.adapters.db.engine import new_engine
+from tests.helpers import Postgres, docker, migrated_database
 
 settings.register_profile("repository", deadline=None, print_blob=True)
 settings.load_profile("repository")
@@ -60,12 +66,16 @@ def _guard_network(event: str, args: tuple[Any, ...]) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Guard the network for the whole run, collection included, except the opt-in live run.
+    """Guard the network for the whole run, collection included, except the opt-in live run, and
+    drop the shell's libpq settings.
 
     An audit hook can't be removed, so it is installed once per process and stays for its life.
     """
     if config.option.markexpr != "live":
         sys.addaudithook(_guard_network)
+    # libpq reads PG* variables (PGHOST, PGOPTIONS, PGSSLMODE): the shell's must not reach tests.
+    for name in [name for name in os.environ if name.startswith("PG")]:
+        del os.environ[name]
 
 
 def _fail_if_skipped[R: (pytest.TestReport, pytest.CollectReport)](report: R) -> R:
@@ -117,3 +127,58 @@ def server_tz() -> Iterator[Callable[[str], None]]:
 def every_server_zone(request: pytest.FixtureRequest, server_tz: Callable[[str], None]) -> None:
     """Run the test once per server time zone; a module opts in with `usefixtures`."""
     server_tz(request.param)
+
+
+@pytest.fixture(scope="session")
+def postgres() -> Iterator[Postgres]:
+    """A throwaway `postgres:18` server on a random localhost port, in Pacific/Auckland time.
+
+    It is removed by the ID `docker create` returned, so a clash with another container's name
+    removes nothing and a failed start leaves nothing behind. Without Docker or the image
+    (`./scripts/prepare.sh` pulls it) the tests fail.
+    """
+    name = f"aemet-antarctic-test-db-{uuid.uuid4().hex[:8]}"
+    container = docker(
+        "create", "--pull", "never", "--name", name,
+        "--env", "POSTGRES_USER=test", "--env", "POSTGRES_PASSWORD=test",
+        "--publish", "127.0.0.1::5432",
+        Postgres.IMAGE, "-c", "timezone=Pacific/Auckland",
+    )  # fmt: skip
+    try:
+        docker("start", container)
+        server = Postgres(int(docker("port", container, "5432/tcp").rsplit(":", 1)[1]))
+        _wait_until_ready(container)
+        yield server
+    finally:
+        docker("rm", "--force", "--volumes", container)
+
+
+def _wait_until_ready(container: str, within_seconds: float = 60) -> None:
+    # Over TCP: the image's first-start server listens only on its Unix socket.
+    deadline = time.monotonic() + within_seconds
+    while True:
+        try:
+            docker("exec", container, "pg_isready", "--host", "127.0.0.1", "--username", "test")
+            return
+        except AssertionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+@pytest.fixture(scope="session")
+def database_url(postgres: Postgres) -> str:
+    """A database migrated to head with `alembic upgrade head`, shared by the run."""
+    return migrated_database(postgres, "store")
+
+
+@pytest.fixture
+async def connection(database_url: str) -> AsyncIterator[AsyncConnection]:
+    """A connection inside a transaction that is rolled back after the test."""
+    engine = new_engine(database_url)
+    try:
+        async with engine.connect() as conn, conn.begin() as transaction:
+            yield conn
+            await transaction.rollback()
+    finally:
+        await engine.dispose()

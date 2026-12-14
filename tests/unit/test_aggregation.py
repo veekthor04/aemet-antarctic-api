@@ -6,7 +6,7 @@ table.
 
 import math
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -22,7 +22,8 @@ TEN_MINUTES: timedelta = timedelta(minutes=10)
 
 
 def _range(start: str, end: str) -> TimeRange:
-    return TimeRange(at(start), at(end))
+    """A range from offset-carrying text, held as UTC instants as the type documents."""
+    return TimeRange(at(start).astimezone(UTC), at(end).astimezone(UTC))
 
 
 def _reading(
@@ -31,7 +32,8 @@ def _reading(
     pressure: float | None = 990.0,
     wind_speed: float | None = 5.0,
 ) -> Observation:
-    observed_at = at(when) if isinstance(when, str) else when
+    """A reading at `when` (text or aware datetime with any offset), stored as UTC."""
+    observed_at = (at(when) if isinstance(when, str) else when).astimezone(UTC)
     return Observation(StationId.JUAN_CARLOS_I, observed_at, temperature, pressure, wind_speed)
 
 

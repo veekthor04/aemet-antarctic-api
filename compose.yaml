@@ -1,11 +1,28 @@
 # Local development only: the database credentials below are fixed and not secret.
+x-database-url: &database-url
+  DATABASE_URL: postgresql+psycopg://aemet_antarctic:local-development-only@db:5432/aemet_antarctic
+
 services:
   api:
     build: .
     environment:
+      <<: *database-url
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "127.0.0.1:${API_PUBLISHED_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # The same image as `api`, run once: the schema is at head before the API starts.
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
 
   db:
     image: postgres:18
@@ -15,6 +32,12 @@ services:
       POSTGRES_PASSWORD: local-development-only
     volumes:
       - db-data:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: on first start the image's setup server listens only on its Unix socket.
+      test: ["CMD", "pg_isready", "--host", "127.0.0.1", "--username", "aemet_antarctic", "--dbname", "aemet_antarctic"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
 volumes:
   db-data:
