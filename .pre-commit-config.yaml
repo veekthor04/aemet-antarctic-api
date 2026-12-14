@@ -1,0 +1,36 @@
+# Git hooks, run by prek (`prek install`, done by ./scripts/prepare.sh). No CI: these guard every
+# commit and push. Never skip them (--no-verify).
+default_install_hook_types: [pre-commit, pre-push]
+fail_fast: true
+
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: secret scan (gitleaks, staged files)
+        entry: gitleaks git --pre-commit --staged --redact --no-banner --verbose
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+      - id: check
+        name: fast check (./scripts/check.sh --no-fix)
+        entry: ./scripts/check.sh --no-fix
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+      - id: gate
+        name: gate (./scripts/gate.sh)
+        entry: ./scripts/gate.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: audit
+        name: dependency audit (uv audit)
+        entry: uv audit --locked
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
