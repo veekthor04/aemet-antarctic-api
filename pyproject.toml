@@ -1,0 +1,80 @@
+[project]
+name = "aemet-antarctic"
+version = "0.1.0"
+description = "Historical weather data from AEMET's Spanish Antarctic stations, served from PostgreSQL."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.168.0",
+    "pydantic-settings>=2.16.4",
+    "uvicorn>=0.56.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = "==0.12.3"
+
+[dependency-groups]
+dev = [
+    "anyio>=4.16.0",
+    "coverage>=7.18.0",
+    "httpx>=0.29.0",
+    "hypothesis>=6.173.3",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-randomly>=5.1.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S", "DTZ", "PT", "RUF", "TID"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert with plain `assert` and run the repository's own tools (git, docker, ruff) as subprocesses.
+"tests/**" = ["S101", "S603", "S607"]
+# The core's import ban (TID251) applies only inside core/; see banned-api below.
+"!src/aemet_antarctic/core/**" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# The core is pure: no framework, driver, settings or outer layer (dependencies point inwards).
+"fastapi".msg = "core/ imports no web framework"
+"starlette".msg = "core/ imports no web framework"
+"uvicorn".msg = "core/ imports no server"
+"pydantic".msg = "core/ uses plain dataclasses; pydantic stays at the edges"
+"pydantic_settings".msg = "core/ reads no settings; values are passed in"
+"httpx".msg = "core/ does no I/O"
+"psycopg".msg = "core/ does no I/O"
+"sqlalchemy".msg = "core/ does no I/O"
+"alembic".msg = "core/ does no I/O"
+"aemet_antarctic.adapters".msg = "core/ imports no outer layer"
+"aemet_antarctic.entrypoints".msg = "core/ imports no outer layer"
+"aemet_antarctic.settings".msg = "core/ reads no settings; values are passed in"
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.pytest]
+minversion = "9.2"
+addopts = ["-ra", "--import-mode=importlib"]
+testpaths = ["tests"]
+strict_config = true
+strict_markers = true
+strict_xfail = true
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["aemet_antarctic"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+# `python -m` runs this guard; the compose stack test serves the app through it.
+exclude_also = ['if __name__ == "__main__":']

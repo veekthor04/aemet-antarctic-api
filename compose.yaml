@@ -1,0 +1,20 @@
+# Local development only: the database credentials below are fixed and not secret.
+services:
+  api:
+    build: .
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${API_PUBLISHED_PORT:-8000}:8000"
+
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: aemet_antarctic
+      POSTGRES_USER: aemet_antarctic
+      POSTGRES_PASSWORD: local-development-only
+    volumes:
+      - db-data:/var/lib/postgresql
+
+volumes:
+  db-data:
