@@ -7,12 +7,15 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import ClassVar
 
 import psycopg
 import pytest
+from pydantic import SecretStr
+
+from aemet_antarctic.settings import ApiSettings, LogLevel
 
 REPO = Path(__file__).resolve().parents[1]
 # Only what reaching the Docker daemon needs; none of the developer's settings for the app.
@@ -188,4 +191,14 @@ def run_alembic(database_url: str, *args: str) -> subprocess.CompletedProcess[st
         env={"DATABASE_URL": database_url},
         timeout=120,
         check=False,
+    )
+
+
+def api_settings(database_url: str) -> ApiSettings:
+    """The API's settings for tests: every field given, so nothing comes from the shell."""
+    return ApiSettings(
+        log_level=LogLevel.INFO,
+        database_url=SecretStr(database_url),
+        history_start=date(2025, 1, 1),
+        raw_limit_days=31,
     )

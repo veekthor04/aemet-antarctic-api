@@ -46,7 +46,12 @@ class TimeOutOfRangeError(TimeInputError):
 
 
 class EmptyRangeError(TimeInputError):
-    """A range whose end does not follow its start."""
+    """A range whose end does not follow its start; both bounds are aware instants."""
+
+    def __init__(self, start: datetime, end: datetime) -> None:
+        super().__init__(f"end {end.isoformat()} does not follow start {start.isoformat()}")
+        self.start = start
+        self.end = end
 
 
 def to_utc(value: datetime) -> datetime:
@@ -93,9 +98,7 @@ class TimeRange:
         if not (is_utc(self.start) and is_utc(self.end)):
             raise ValueError("a TimeRange holds aware UTC instants")
         if self.end <= self.start:
-            raise EmptyRangeError(
-                f"end {self.end.isoformat()} does not follow start {self.start.isoformat()}"
-            )
+            raise EmptyRangeError(self.start, self.end)
 
     @classmethod
     def resolve(cls, start: datetime, end: datetime) -> Self:

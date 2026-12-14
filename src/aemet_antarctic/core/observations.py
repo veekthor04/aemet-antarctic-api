@@ -1,9 +1,10 @@
 """Stations, ten-minute observations and the UTC month windows they are fetched in."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
-from typing import Self
+from typing import Final, Self
 
 from aemet_antarctic.core.local_time import is_utc
 
@@ -18,6 +19,13 @@ class StationId(StrEnum):
 
     JUAN_CARLOS_I = "89064"
     GABRIEL_DE_CASTILLA = "89070"
+
+
+# The names callers may use for a station; AEMET's own `nombre` differs and is stored.
+STATION_NAMES: Final[Mapping[StationId, str]] = {
+    StationId.JUAN_CARLOS_I: "Juan Carlos I",
+    StationId.GABRIEL_DE_CASTILLA: "Gabriel de Castilla",
+}
 
 
 class Field(StrEnum):
