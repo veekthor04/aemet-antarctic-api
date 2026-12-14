@@ -1,0 +1,25 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Per-tool local config is personal. Shared agent instructions live in AGENTS.md and .agents/.
+.claude/
+.codex/
+CLAUDE.local.md
+
+# OS
+.DS_Store
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+dist/
