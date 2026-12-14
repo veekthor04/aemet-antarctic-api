@@ -1,9 +1,14 @@
 """Stations, ten-minute observations and the UTC month windows they are fetched in."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Self
+
+
+def next_month(day: date) -> date:
+    """The first day of the month after the one holding `day`."""
+    return date(day.year + day.month // 12, day.month % 12 + 1, 1)
 
 
 class StationId(StrEnum):
@@ -11,6 +16,14 @@ class StationId(StrEnum):
 
     JUAN_CARLOS_I = "89064"
     GABRIEL_DE_CASTILLA = "89070"
+
+
+class Field(StrEnum):
+    """A measured field; each value is the matching `Observation` attribute name."""
+
+    TEMPERATURE = "temperature"
+    PRESSURE = "pressure"
+    WIND_SPEED = "wind_speed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,8 +47,7 @@ class MonthWindow:
     @classmethod
     def of(cls, year: int, month: int) -> Self:
         """The window from the first instant of `month` to the first of the next, in UTC."""
-        start = datetime(year, month, 1, tzinfo=UTC)
-        end = (
-            datetime(year + 1, 1, 1, tzinfo=UTC) if month == 12 else start.replace(month=month + 1)
+        first = date(year, month, 1)
+        return cls(
+            datetime.combine(first, time(), UTC), datetime.combine(next_month(first), time(), UTC)
         )
-        return cls(start, end)

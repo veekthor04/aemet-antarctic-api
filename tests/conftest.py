@@ -111,3 +111,9 @@ def server_tz() -> Iterator[Callable[[str], None]]:
 
         yield set_zone
     time.tzset()
+
+
+@pytest.fixture(params=["UTC", "Pacific/Auckland"])
+def every_server_zone(request: pytest.FixtureRequest, server_tz: Callable[[str], None]) -> None:
+    """Run the test once per server time zone; a module opts in with `usefixtures`."""
+    server_tz(request.param)

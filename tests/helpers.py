@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -114,3 +115,8 @@ def copy_repository(destination: Path) -> Path:
     git(destination, "add", "--all")
     git(destination, "commit", "--quiet", "--message=Base")
     return destination
+
+
+def at(text: str) -> datetime:
+    """A datetime written as ISO 8601 text; naive unless the text has an offset."""
+    return datetime.fromisoformat(text)
