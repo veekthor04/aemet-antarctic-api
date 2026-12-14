@@ -158,3 +158,28 @@ def test_child_run_may_reach_localhost(tmp_path: Path) -> None:
     result = run_child_pytest(LOCALHOST, tmp_path)
 
     assert result.returncode == 0, result.stdout
+
+
+# A numeric lookup never leaves this machine, yet the guard refuses it: a probe for the guard.
+LIVE = """
+import socket
+
+import pytest
+
+@pytest.mark.live
+def test_probe() -> None:
+    socket.getaddrinfo("192.0.2.1", 443, flags=socket.AI_NUMERICHOST)
+"""
+
+
+def test_child_run_deselects_live_tests(tmp_path: Path) -> None:
+    result = run_child_pytest(LIVE, tmp_path)
+
+    assert "1 deselected" in result.stdout
+    assert "skipped" not in result.stdout
+
+
+def test_live_run_may_reach_the_network(tmp_path: Path) -> None:
+    result = run_child_pytest(LIVE, tmp_path, "-m", "live")
+
+    assert result.returncode == 0, result.stdout

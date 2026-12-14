@@ -27,9 +27,14 @@ brew install uv prek gitleaks    # pyproject.toml pins uv 0.12.3 (required-versi
 | `./scripts/check.sh` | Fast check, no Docker: formats, fixes lint, types, unit and API tests (`--no-fix` only reports) |
 | `./scripts/gate.sh` | The gate, offline: format, lint, mypy strict, every test (the compose stack included) with coverage |
 | `uv run --locked --offline pytest <test ids>` | Chosen tests |
+| `AEMET_API_KEY=... uv run --locked pytest -m live` | Opt-in live check against the real AEMET service (needs the network and a key; fails without one). The gate deselects it |
 | `./scripts/fingerprint.sh` | Stages everything and prints a 12-character fingerprint of the change, `specs/` left out |
 
 Git hooks run the secret scan and `check.sh --no-fix` on every commit, and the gate and `uv audit` on every push.
+
+## Source limits
+
+- AEMET's response for several stations at once is treated as complete: a requested station missing from a successful answer is recorded as checked and empty. This rests on recorded behaviour, not on anything AEMET documents.
 
 ## Improvements not done
 
