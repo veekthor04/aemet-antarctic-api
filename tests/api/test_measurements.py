@@ -266,9 +266,9 @@ async def test_time_and_parameter_errors_are_422_problems(
 @pytest.mark.parametrize(
     "query",
     [
-        "start=2024-12-31T23:59:59Z&end=2025-01-01T01:00:00Z",
+        "start=2024-12-31T22:59:59Z&end=2025-01-01T01:00:00Z",
         "start=2026-12-14T11:00:00Z&end=2026-12-14T12:00:01Z",
-        "start=2025-03-01T00:00:00Z&end=2025-04-01T00:00:01Z",
+        "start=2025-03-01T00:00:00Z&end=2025-04-01T01:00:01Z",
     ],
     ids=["before history", "after now", "over 31 days"],
 )
@@ -278,14 +278,16 @@ async def test_ranges_outside_the_supported_bounds_are_refused(
     response = await client.get(f"{PATH}?station=89064&{query}")
 
     assert problem(response, 422, "unsupported_range")["supported"] == {
-        "start": "2025-01-01T01:00:00+01:00",
+        "start": "2025-01-01T00:00:00+01:00",
         "end": "2026-12-14T13:00:00+01:00",
     }
 
 
-async def test_a_range_of_exactly_the_limit_passes_the_bounds(client: httpx.AsyncClient) -> None:
+async def test_a_range_of_the_limit_and_one_hour_passes_the_bounds(
+    client: httpx.AsyncClient,
+) -> None:
     response = await client.get(
-        f"{PATH}?station=89064&start=2025-03-01T00:00:00Z&end=2025-04-01T00:00:00Z"
+        f"{PATH}?station=89064&start=2025-03-01T00:00:00Z&end=2025-04-01T01:00:00Z"
     )
 
     problem(response, 503, "data_not_ready")  # past the bounds check, to coverage
@@ -377,6 +379,30 @@ async def test_a_range_across_two_months(client: httpx.AsyncClient, store: Async
     assert [row["datetime"] for row in ready.json()["results"][0]["data"]] == [
         "2025-10-01T01:50:00+02:00",
         "2025-10-01T02:10:00+02:00",
+    ]
+
+
+async def test_the_whole_of_october_can_be_read_raw(
+    client: httpx.AsyncClient, store: AsyncEngine
+) -> None:
+    september = (reading("2025-09-30T21:50:00Z"), reading("2025-09-30T22:00:00Z"))
+    october = (reading("2025-10-31T22:50:00Z"), reading("2025-10-31T23:00:00Z"))
+    for month, readings in ((SEPTEMBER, september), (OCTOBER, october)):
+        await save(store, MonthFetch(readings, {JCI: JCI_NAME}, frozenset(), None), month)
+
+    response = await client.get(
+        f"{PATH}?station=89064&start=2025-10-01T00:00:00&end=2025-11-01T00:00:00"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["start"], body["end"]) == (
+        "2025-10-01T00:00:00+02:00",
+        "2025-11-01T00:00:00+01:00",
+    )
+    assert [row["datetime"] for row in body["results"][0]["data"]] == [
+        "2025-10-01T00:00:00+02:00",
+        "2025-10-31T23:50:00+01:00",
     ]
 
 

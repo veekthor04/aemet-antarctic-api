@@ -3,9 +3,13 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import Final
 
-from aemet_antarctic.core.local_time import TimeRange
+from aemet_antarctic.core.local_time import TimeRange, madrid_midnight
 from aemet_antarctic.core.observations import MonthWindow, StationId
+
+# A Madrid month with the autumn clock change lasts an hour more than its days.
+EXTRA_HOUR: Final = timedelta(hours=1)
 
 
 class UnsupportedRangeError(Exception):
@@ -34,18 +38,26 @@ class DataNotReadyError(Exception):
         self.windows = windows
 
 
+def first_supported_instant(history_start: date) -> datetime:
+    """The Madrid start of `history_start`'s month: an hour or two before the UTC month's."""
+    return madrid_midnight(history_start.replace(day=1))
+
+
 def check_supported(
     time_range: TimeRange, *, history_start: date, now: datetime, limit: timedelta
 ) -> None:
-    """`UnsupportedRangeError` unless the range is in `[history_start, now]` and within `limit`."""
-    earliest = MonthWindow.of(history_start.year, history_start.month).start
+    """`UnsupportedRangeError` unless the range is supported and at most `limit` plus an hour long.
+
+    The supported history runs from `first_supported_instant(history_start)` to `now`.
+    """
+    earliest = first_supported_instant(history_start)
     # The latest whole second, so the bound can be sent back in the API's exact time form.
     latest = now.replace(microsecond=0)
     if time_range.start < earliest:
         reason = "the range starts before the supported history"
     elif time_range.end > latest:
         reason = "the range ends after now"
-    elif time_range.end - time_range.start > limit:
+    elif time_range.end - time_range.start > limit + EXTRA_HOUR:
         reason = f"the range is longer than {limit.days} days"
     else:
         return

@@ -2,6 +2,9 @@
 
 from datetime import UTC, date, datetime
 
+import pytest
+
+from aemet_antarctic.core.coverage import first_supported_instant
 from aemet_antarctic.core.observations import MonthWindow, StationId
 from aemet_antarctic.core.plan import MonthWork, configured_months, plan_from, plan_run
 
@@ -92,10 +95,32 @@ def test_from_rechecks_every_month_through_the_current_one() -> None:
 def test_configured_months_run_from_history_start_through_the_current_month() -> None:
     months = configured_months(date(2025, 11, 1), datetime(2026, 1, 31, 23, 59, tzinfo=UTC))
 
-    assert months == (MonthWindow.of(2025, 11), MonthWindow.of(2025, 12), MonthWindow.of(2026, 1))
+    assert months == (
+        MonthWindow.of(2025, 10),  # holds Madrid's first hour of November
+        MonthWindow.of(2025, 11),
+        MonthWindow.of(2025, 12),
+        MonthWindow.of(2026, 1),
+    )
+
+
+@pytest.mark.parametrize(
+    ("history_start", "instant", "first_month"),
+    [
+        (date(2025, 1, 1), datetime(2024, 12, 31, 23, 0, tzinfo=UTC), MonthWindow.of(2024, 12)),
+        (date(2025, 7, 1), datetime(2025, 6, 30, 22, 0, tzinfo=UTC), MonthWindow.of(2025, 6)),
+        (date(1988, 6, 1), datetime(1988, 5, 31, 22, 0, tzinfo=UTC), MonthWindow.of(1988, 5)),
+    ],
+    ids=["winter", "summer", "earliest allowed"],
+)
+@pytest.mark.usefixtures("every_server_zone")
+def test_configured_months_cover_the_first_madrid_midnight(
+    history_start: date, instant: datetime, first_month: MonthWindow
+) -> None:
+    assert first_supported_instant(history_start) == instant
+    assert configured_months(history_start, NOW)[0] == first_month
 
 
 def test_current_month_is_left_out_at_its_first_instant() -> None:
     months = configured_months(date(2025, 10, 1), datetime(2025, 12, 1, tzinfo=UTC))
 
-    assert months == (MonthWindow.of(2025, 10), MonthWindow.of(2025, 11))
+    assert months == (MonthWindow.of(2025, 9), MonthWindow.of(2025, 10), MonthWindow.of(2025, 11))

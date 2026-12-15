@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Final
 
+from aemet_antarctic.core.coverage import first_supported_instant
 from aemet_antarctic.core.observations import MonthWindow, StationId
 
 # Runs are hourly and a success is stamped a little after its run starts; without the slack the
@@ -22,11 +23,13 @@ class MonthWork:
     stations: frozenset[StationId]
 
 
-def configured_months(first: date, now: datetime) -> tuple[MonthWindow, ...]:
-    """Every UTC month from the one holding `first` to the current one, oldest first.
+def configured_months(history_start: date, now: datetime) -> tuple[MonthWindow, ...]:
+    """Every UTC month from the one holding the first supported instant to now's, oldest first.
 
+    The first is the one before `history_start`'s month: it holds that month's start in Madrid.
     The current month is left out at its first instant, when nothing in it can be checked yet.
     """
+    first = first_supported_instant(history_start)
     months = []
     month = MonthWindow.of(first.year, first.month)
     while month.start < now:
