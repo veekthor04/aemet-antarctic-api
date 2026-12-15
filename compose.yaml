@@ -1,6 +1,8 @@
-# Local development only: the database credentials below are fixed and not secret.
+# For local use. The database password comes from `.env`, with a default that is not secret. The rest
+# of the URL is fixed: compose prefers the shell's variables to `.env`, so a `DATABASE_URL` left over
+# from another project would point the migrations at the wrong database.
 x-database-url: &database-url
-  DATABASE_URL: postgresql+psycopg://aemet_antarctic:local-development-only@db:5432/aemet_antarctic
+  DATABASE_URL: postgresql+psycopg://aemet_antarctic:${POSTGRES_PASSWORD:-local-development-only}@db:5432/aemet_antarctic
 
 services:
   api:
@@ -29,12 +31,20 @@ services:
       db:
         condition: service_healthy
 
-  # The same image, run once on demand: `docker compose run --rm sync`. The profile keeps a plain
-  # `docker compose up` from starting it; `run` enables it. The key comes only from `.env`.
+  # The same image: one sync at start, then, whatever its result, supercronic runs the hourly one in
+  # `crontab`. The key comes only from `.env`.
   sync:
     build: .
-    profiles: ["sync"]
-    command: ["python", "-m", "aemet_antarctic.entrypoints.sync", "once"]
+    # As PID 1 the shell would ignore the stop signal during the first run. With an init, stopping then
+    # kills the sync mid-month, which is safe: its open transaction rolls back and the lock goes with
+    # its session.
+    init: true
+    command:
+      - sh
+      - -c
+      - >-
+        python -m aemet_antarctic.entrypoints.sync once;
+        exec supercronic -json -passthrough-logs crontab
     environment:
       <<: *database-url
       # Empty when unset: the sync refuses it at startup, naming `aemet_api_key`.
@@ -50,7 +60,7 @@ services:
     environment:
       POSTGRES_DB: aemet_antarctic
       POSTGRES_USER: aemet_antarctic
-      POSTGRES_PASSWORD: local-development-only
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
     volumes:
       - db-data:/var/lib/postgresql
     healthcheck:

@@ -91,7 +91,9 @@ def parse_download(
             raise AemetContractError(f"{where} nombre: a second name for station {station}")
         if row.fhora < window.start:
             raise AemetContractError(f"{where} fhora: before the requested window")
-        if row.fhora >= window.end:
+        if row.fhora > window.end:  # another month's answer; dropping it would read as "no data"
+            raise AemetContractError(f"{where} fhora: after the requested window")
+        if row.fhora == window.end:
             continue
         observation = Observation(
             station, row.fhora, _number(row.temp), _number(row.pres), _number(row.vel)

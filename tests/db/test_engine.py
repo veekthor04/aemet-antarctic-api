@@ -66,6 +66,18 @@ async def test_pool_wait_is_enforced(database_url: str) -> None:
     assert not deadline.cancelled_caught, "the checkout outlived the pool wait"
 
 
+async def test_sessions_drop_a_vanished_client_in_about_90_seconds(database_url: str) -> None:
+    names = ("tcp_keepalives_idle", "tcp_keepalives_interval", "tcp_keepalives_count")
+    engine = new_engine(database_url)
+    try:
+        async with engine.connect() as conn:  # PostgreSQL reads these back from the socket
+            row = (await conn.execute(select(*map(func.current_setting, names)))).one()
+    finally:
+        await engine.dispose()
+
+    assert tuple(row) == ("60", "10", "3")
+
+
 @pytest.mark.parametrize(
     "limit",
     [

@@ -286,9 +286,10 @@ async def _commit(
 ) -> int:
     """Store the month in one transaction; an open month covers only what its cutoff checked.
 
-    The number of readings the store wrote, new or changed.
+    Coverage is rounded down to a whole second, so callers can send it back in the API's exact
+    time form. The number of readings the store wrote, new or changed.
     """
-    checked_until = min(work.window.end, cutoff)
+    checked_until = min(work.window.end, cutoff.replace(microsecond=0))
     kept = tuple(o for o in fetch.observations if o.observed_at < checked_until)
     with_rows = {o.station_id for o in kept}
     covered = MonthFetch(
@@ -369,7 +370,7 @@ def from_refusal(start: date, history_start: date, now: datetime) -> str | None:
     """Why `--from start` is out of bounds at `now`, or `None` when a run can plan it."""
     if start < history_start:
         return f"--from is before HISTORY_START ({history_start:%Y-%m})"
-    # The months a run would plan, so the bound and the plan agree, even on a month's first instant.
+    # The months a run would plan, so the bound and the plan agree, even in a month's first second.
     if all(month.start.date() != start for month in configured_months(history_start, now)):
         return "--from is after the current UTC month"
     return None
