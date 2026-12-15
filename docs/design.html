@@ -177,7 +177,7 @@ Dates: YYYY-MM-DDTHH:MM:SSUTC</code></pre>
 <tr><td>Long Retry-After, then restart</td><td>Stored data stays available.</td><td>Durable source cooldown prevents an early request in the next run.</td></tr>
 <tr><td>Worker crash or loss of lock session</td><td>Only committed windows are visible.</td><td>Abort the old writer; restart from persisted acquisition facts. Uncommitted work is retried.</td></tr>
 <tr><td>Late publication / correction</td><td>Updated values appear after the corresponding recheck commits.</td><td>Periodic recent/archive rechecks and explicit historical repair; no inferred deletions.</td></tr>
-<tr><td>Database unavailable or schema not ready</td><td>503 storage_unavailable; readiness fails.</td><td>Inspect database/migration state. An AEMET outage alone does not fail readiness.</td></tr>
+<tr><td>Database unavailable or schema not ready</td><td>An unavailable database: 503 storage_unavailable. Readiness fails for either. A data request against an unmigrated schema is a 500 internal_error.</td><td>Inspect database/migration state. An AEMET outage alone does not fail readiness.</td></tr>
 <tr><td>Capacity exhausted</td><td>The server’s configured backpressure/overload response, or a storage-unavailable problem when the database pool wait expires.</td><td>Bound server concurrency, pool wait and requested range. Document any infrastructure-generated response separately from application problem bodies; no bespoke service_busy contract.</td></tr>
 <tr><td>Invalid or ambiguous input</td><td>422 with a parameter-specific explanation.</td><td>Request ID in logs; no source or database work beyond necessary validation.</td></tr>
 </tbody></table></div>
