@@ -449,17 +449,6 @@ async def test_supported_end_can_be_sent_back_as_end(
     problem(resent, 503, "data_not_ready")  # accepted as `end` and inside the bounds
 
 
-async def test_openapi_documents_the_problem_responses(client: httpx.AsyncClient) -> None:
-    document = (await client.get("/openapi.json")).json()
-
-    responses = document["paths"]["/v1/measurements"]["get"]["responses"]
-    for status in ("422", "503"):
-        assert list(responses[status]["content"]) == ["application/problem+json"]
-        schema = responses[status]["content"]["application/problem+json"]["schema"]
-        assert schema["title"] == "Problem"
-        assert {"type", "title", "status", "detail", "code"} <= schema["properties"].keys()
-
-
 async def query_parameters(client: httpx.AsyncClient) -> dict[str, dict[str, Any]]:
     """The OpenAPI document's query parameters for `/v1/measurements`, by name."""
     document = (await client.get("/openapi.json")).json()

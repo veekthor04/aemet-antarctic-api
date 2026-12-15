@@ -14,6 +14,7 @@ else
   run ruff check --fix .
 fi
 run mypy
-# The measurements API tests need PostgreSQL (Docker), so only the gate runs them.
+# The API tests that need PostgreSQL (Docker) run only in the gate.
 run pytest tests/unit tests/api --ignore=tests/api/test_measurements.py \
-  --ignore=tests/api/test_aggregated.py
+  --ignore=tests/api/test_aggregated.py --ignore=tests/api/test_contract.py \
+  --ignore=tests/api/test_health.py

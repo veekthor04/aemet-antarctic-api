@@ -8,7 +8,9 @@ success with its coverage. The next run resumes from the ledger.
 import argparse
 import logging
 import sys
+import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
@@ -33,6 +35,7 @@ from aemet_antarctic.adapters.db.reads import read_cooldown, read_success_times
 from aemet_antarctic.adapters.db.store import save_cooldown, save_month
 from aemet_antarctic.core.observations import MonthWindow
 from aemet_antarctic.core.plan import MonthWork, configured_months, plan_from, plan_run
+from aemet_antarctic.logging import configure_logging
 from aemet_antarctic.settings import SyncSettings, parse_month
 
 RUN_BUDGET: Final = timedelta(minutes=50)  # no month starts after this; runs are hourly
@@ -43,6 +46,17 @@ LONGEST_WAIT_IN_RUN: Final = timedelta(seconds=60)  # a longer Retry-After pause
 LONGEST_STORED_PAUSE: Final = timedelta(hours=24)  # Q3: a bad header cannot stop syncing for good
 
 log = logging.getLogger(__name__)
+# The current run's ID, put on every line this module logs while the run lasts.
+_run_id: ContextVar[str] = ContextVar("sync_run_id")
+
+
+def _add_run_id(record: logging.LogRecord) -> bool:
+    if (run_id := _run_id.get(None)) is not None:
+        record.run_id = run_id
+    return True
+
+
+log.addFilter(_add_run_id)
 
 type Clock = Callable[[], datetime]
 type Sleep = Callable[[float], Awaitable[None]]
@@ -68,6 +82,7 @@ class RunSummary:
 
     ended: Ended
     checked: int
+    rows: int  # readings the run wrote, new or changed
     failed: tuple[MonthWindow, ...]
     not_started: int
     first_unprocessed: MonthWindow | None
@@ -112,12 +127,14 @@ class _Progress:
     started: int = 0
     checked: list[MonthWindow] = field(default_factory=list)
     failed: list[MonthWindow] = field(default_factory=list)
+    rows: int = 0
 
     def summary(self, ended: Ended, elapsed: timedelta) -> RunSummary:
         processed = len(self.checked) + len(self.failed)
         return RunSummary(
             ended=ended,
             checked=len(self.checked),
+            rows=self.rows,
             failed=tuple(self.failed),
             not_started=len(self.plan) - self.started,
             first_unprocessed=self.plan[processed].window if processed < len(self.plan) else None,
@@ -139,33 +156,39 @@ async def run_once(
 
     `start` is `--from`'s month: every month from it on is rechecked, due or not.
     """
-    started_at = clock()
-    progress = _Progress()
+    token = _run_id.set(uuid.uuid4().hex)
     try:
-        async with session_lock(engine) as conn:
-            if conn is None:
-                log.info("another sync holds the lock; nothing to do")
-                return None
-            async with conn.begin():
-                not_before = await read_cooldown(conn)
-                ledger = await read_success_times(conn)
-            if not_before is not None and not_before > clock():
-                log.info("AEMET asked for a pause until %s; nothing to do", not_before.isoformat())
-                return None
-            months = configured_months(history_start, started_at)
-            if start is None:
-                progress.plan = plan_run(months, ledger, started_at)
-            else:
-                progress.plan = plan_from(months, MonthWindow.of(start.year, start.month))
-            pacer = _Pacer(clock, sleep, started_at)
-            ended = await _work_through(conn, client, api_key, pacer, progress, started_at)
-    except SQLAlchemyError, ValueError:
-        # The store is the one thing a run can't work around; a bad value for it is a bug.
-        log.exception("the store failed; the run stops and commits nothing more")
-        ended = Ended.ABORTED
-    summary = progress.summary(ended, clock() - started_at)
-    _log_summary(summary)
-    return summary
+        started_at = clock()
+        progress = _Progress()
+        try:
+            async with session_lock(engine) as conn:
+                if conn is None:
+                    log.info("another sync holds the lock; nothing to do")
+                    return None
+                async with conn.begin():
+                    not_before = await read_cooldown(conn)
+                    ledger = await read_success_times(conn)
+                if not_before is not None and not_before > clock():
+                    log.info(
+                        "AEMET asked for a pause until %s; nothing to do", not_before.isoformat()
+                    )
+                    return None
+                months = configured_months(history_start, started_at)
+                if start is None:
+                    progress.plan = plan_run(months, ledger, started_at)
+                else:
+                    progress.plan = plan_from(months, MonthWindow.of(start.year, start.month))
+                pacer = _Pacer(clock, sleep, started_at)
+                ended = await _work_through(conn, client, api_key, pacer, progress, started_at)
+        except SQLAlchemyError, ValueError:
+            # The store is the one thing a run can't work around; a bad value for it is a bug.
+            log.exception("the store failed; the run stops and commits nothing more")
+            ended = Ended.ABORTED
+        summary = progress.summary(ended, clock() - started_at)
+        _log_summary(summary)
+        return summary
+    finally:
+        _run_id.reset(token)
 
 
 async def _work_through(
@@ -197,7 +220,7 @@ async def _work_through(
                 return ended
             pacer.hold(error.retry_after)
             continue
-        await _commit(conn, work, fetch, cutoff)
+        progress.rows += await _commit(conn, work, fetch, cutoff)
         progress.checked.append(work.window)
         if _too_long(fetch.retry_after):
             await _pause(conn, clock(), fetch.retry_after)
@@ -260,8 +283,11 @@ async def _next_attempt(conn: AsyncConnection, pacer: _Pacer) -> datetime:
 
 async def _commit(
     conn: AsyncConnection, work: MonthWork, fetch: MonthFetch, cutoff: datetime
-) -> None:
-    """Store the month in one transaction; an open month covers only what its cutoff checked."""
+) -> int:
+    """Store the month in one transaction; an open month covers only what its cutoff checked.
+
+    The number of readings the store wrote, new or changed.
+    """
     checked_until = min(work.window.end, cutoff)
     kept = tuple(o for o in fetch.observations if o.observed_at < checked_until)
     with_rows = {o.station_id for o in kept}
@@ -272,7 +298,7 @@ async def _commit(
         fetch.retry_after,
     )
     async with conn.begin():
-        await save_month(conn, work.window, covered, checked_until=checked_until, now=cutoff)
+        return await save_month(conn, work.window, covered, checked_until=checked_until, now=cutoff)
 
 
 async def _pause(conn: AsyncConnection, now: datetime, wait: timedelta) -> None:
@@ -298,15 +324,20 @@ def _label(window: MonthWindow | None) -> str:
 
 
 def _log_summary(summary: RunSummary) -> None:
+    """One line whose fields are JSON keys, typed for log queries."""
+    first = summary.first_unprocessed
     log.log(
         logging.ERROR if summary.exit_status else logging.INFO,
-        "sync ended=%s checked=%d failed=%s not_started=%d first_unprocessed=%s elapsed=%s",
-        summary.ended,
-        summary.checked,
-        ",".join(_label(window) for window in summary.failed) or "-",
-        summary.not_started,
-        _label(summary.first_unprocessed),
-        summary.elapsed,
+        "sync run ended",
+        extra={
+            "ended": str(summary.ended),
+            "checked": summary.checked,
+            "rows": summary.rows,
+            "failed": [_label(window) for window in summary.failed],
+            "not_started": summary.not_started,
+            "first_unprocessed": None if first is None else _label(first),
+            "elapsed_seconds": summary.elapsed.total_seconds(),
+        },
     )
 
 
@@ -329,9 +360,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         refusal := from_refusal(args.start, settings.history_start, now)
     ):
         parser.error(refusal)
-    logging.basicConfig(
-        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
+    configure_logging(settings.log_level)
     summary = anyio.run(_run, settings, args.start)
     return 0 if summary is None else summary.exit_status
 

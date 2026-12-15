@@ -9,7 +9,7 @@ import re
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Annotated, Final, Literal, get_origin
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, WithJsonSchema, field_validator
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -239,11 +239,15 @@ async def measurements(
     engine: Engine,
     now: Now,
     settings: Settings,
+    response: Response,
 ) -> Measurements:
     """Raw values or means for the stations over `[start, end)`, read in one snapshot of the store.
 
     Every input check runs before a connection is taken, so a refusal needs no database.
     """
+    # Only a success is cached (D17); problems replace this response and carry `no-store`.
+    response.headers["Cache-Control"] = "public, max-age=300"
+    response.headers["Vary"] = "Accept-Encoding"
     time_range = TimeRange(query.start, query.end)
     check_supported(
         time_range,
