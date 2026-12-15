@@ -5,6 +5,7 @@ live run (`-m live`) is the one run allowed past localhost.
 """
 
 import ipaddress
+import logging
 import os
 import socket
 import sys
@@ -121,6 +122,16 @@ def server_tz() -> Iterator[Callable[[str], None]]:
 
         yield set_zone
     time.tzset()
+
+
+@pytest.fixture
+def restored_root_logger() -> Iterator[None]:
+    """Put the root logger's handlers and level back after a test that configures logging."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    yield
+    root.handlers[:] = handlers
+    root.setLevel(level)
 
 
 @pytest.fixture(params=["UTC", "Pacific/Auckland"])

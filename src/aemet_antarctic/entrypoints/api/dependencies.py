@@ -1,4 +1,4 @@
-"""Request dependencies: the settings, the store's engine and the current time."""
+"""Request dependencies: the settings, the store's engine, its schema head and the current time."""
 
 from datetime import UTC, datetime
 from typing import Annotated
@@ -21,6 +21,12 @@ async def get_engine(request: Request) -> AsyncEngine:
     return engine
 
 
+async def get_schema_head(request: Request) -> str:
+    """The migrations' head revision, read once by the lifespan."""
+    head: str = request.app.state.schema_head
+    return head
+
+
 async def get_now() -> datetime:
     """The current instant; tests override it to fix the clock."""
     return datetime.now(UTC)
@@ -28,4 +34,5 @@ async def get_now() -> datetime:
 
 Settings = Annotated[ApiSettings, Depends(get_settings)]
 Engine = Annotated[AsyncEngine, Depends(get_engine)]
+SchemaHead = Annotated[str, Depends(get_schema_head)]
 Now = Annotated[datetime, Depends(get_now)]

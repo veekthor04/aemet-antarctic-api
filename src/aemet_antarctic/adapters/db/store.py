@@ -24,8 +24,9 @@ async def save_month(
     *,
     checked_until: datetime,
     now: datetime,
-) -> None:
-    """Store a fetched month and record each requested station as checked up to `checked_until`.
+) -> int:
+    """Store a fetched month and record each requested station as checked up to `checked_until`;
+    the number of readings written, new or changed (an unchanged reading is not rewritten).
 
     Never commits: the caller's transaction makes the rows and their coverage one change. Rows are
     upserted, never deleted; coverage never moves back. Raises `ValueError` before writing anything
@@ -34,8 +35,7 @@ async def save_month(
     _check_cutoff(window, fetch, checked_until, now)
     for station, name in fetch.names.items():
         await conn.execute(update(Station).where(Station.station_id == station).values(name=name))
-    if fetch.observations:
-        await _upsert_observations(conn, fetch, now)
+    written = await _upsert_observations(conn, fetch, now) if fetch.observations else 0
     ledger = insert(StationMonth).values(
         [
             {
@@ -59,14 +59,18 @@ async def save_month(
             },
         )
     )
+    return written
 
 
-async def _upsert_observations(conn: AsyncConnection, fetch: MonthFetch, now: datetime) -> None:
-    """Insert new rows; rewrite a stored row, with `ingested_at = now`, only if a value changed."""
+async def _upsert_observations(conn: AsyncConnection, fetch: MonthFetch, now: datetime) -> int:
+    """Insert new rows; rewrite a stored row, with `ingested_at = now`, only if a value changed.
+
+    The number of rows the database wrote.
+    """
     upsert = insert(ObservationRow)
     columns = ObservationRow.__table__.c
     changed = [columns[field].is_distinct_from(upsert.excluded[field]) for field in Field]
-    await conn.execute(
+    result = await conn.execute(
         upsert.on_conflict_do_update(
             index_elements=[ObservationRow.station_id, ObservationRow.observed_at],
             set_={name: upsert.excluded[name] for name in (*Field, "ingested_at")},
@@ -81,7 +85,10 @@ async def _upsert_observations(conn: AsyncConnection, fetch: MonthFetch, now: da
             }
             for o in fetch.observations
         ],
+        # Kept for an executemany, so `rowcount` is the database's count of rows written.
+        execution_options={"preserve_rowcount": True},
     )
+    return result.rowcount
 
 
 def _check_cutoff(

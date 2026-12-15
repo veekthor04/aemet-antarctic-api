@@ -58,11 +58,22 @@ def window(station_id: str, start: str, end: str) -> dict[str, str]:
     return {"station_id": station_id, "start": start, "end": end}
 
 
+TITLES = {
+    404: "Not Found",
+    405: "Method Not Allowed",
+    422: "Unprocessable Content",
+    500: "Internal Server Error",
+    503: "Service Unavailable",
+}
+
+
 def problem(response: httpx.Response, status: int, code: str) -> dict[str, Any]:
-    """The problem body, after checking its status, media type and code."""
+    """The problem body, after checking its status, media type, code, request ID and cache rule."""
     assert response.status_code == status, response.text
     assert response.headers["content-type"] == "application/problem+json"
     body: dict[str, Any] = response.json()
     assert (body["status"], body["code"], body["type"]) == (status, code, "about:blank")
-    assert body["title"] == {422: "Unprocessable Content", 503: "Service Unavailable"}[status]
+    assert body["title"] == TITLES[status]
+    assert body["request_id"] == response.headers["x-request-id"]
+    assert response.headers["cache-control"] == "no-store"
     return body

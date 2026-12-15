@@ -1,6 +1,8 @@
 """One sync run: what it fetches, how gently, what it commits and how it ends (all times UTC)."""
 
+import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 
@@ -15,6 +17,7 @@ from aemet_antarctic.adapters.db.store import save_month
 from aemet_antarctic.core.observations import MonthWindow, Observation, StationId
 from aemet_antarctic.entrypoints import sync
 from aemet_antarctic.entrypoints.sync import Ended, from_refusal, main
+from aemet_antarctic.logging import JsonFormatter
 from tests.helpers import Postgres, clear_environment
 from tests.sync.builders import (
     KEY,
@@ -85,6 +88,19 @@ async def test_first_run_fills_the_store_and_the_next_finds_nothing_due(
     assert second is not None
     assert (second.ended, second.exit_status, second.checked) == (Ended.COMPLETE, 0, 0)
     assert aemet.months == first_months
+
+
+async def test_rows_count_only_what_the_store_wrote(engine: AsyncEngine, aemet: FakeAemet) -> None:
+    october_download(aemet)
+
+    first = await run(engine, aemet)
+    again = await run(engine, aemet, start=date(2025, 10, 1))  # the same October, unchanged
+
+    assert aemet.months == ["2025-11", "2025-10", "2025-10", "2025-11"]
+    assert first is not None
+    assert first.rows == 302
+    assert again is not None
+    assert (again.checked, again.rows) == (2, 0)
 
 
 async def test_hourly_runs_recheck_the_recent_months_every_time(
@@ -209,7 +225,7 @@ async def test_pause_to_the_end_of_the_calendar_is_capped_without_overflow(
     assert summary is not None
     assert summary.ended is Ended.PAUSED
     assert await cooldown(engine) == datetime(2025, 11, 16, 12, 0, 5, tzinfo=UTC)
-    assert any("ended=paused" in r.getMessage() for r in caplog.records)
+    assert any(getattr(r, "ended", None) == "paused" for r in caplog.records)
 
 
 async def test_short_pause_is_waited_out_in_the_same_run(
@@ -257,7 +273,8 @@ async def test_auth_failure_stops_and_bad_month_is_skipped(
     assert (summary.ended, summary.exit_status) == (Ended.AUTH_FAILED, 1)
     assert await ledger(engine) == []
     assert any(
-        r.levelno == logging.ERROR and "auth_failed" in r.getMessage() for r in caplog.records
+        r.levelno == logging.ERROR and getattr(r, "ended", None) == "auth_failed"
+        for r in caplog.records
     )
     assert KEY not in caplog.text
 
@@ -287,6 +304,53 @@ async def test_malformed_month_is_skipped_and_later_months_continue(
     assert [e for e in await ledger(engine) if e[1] == NOVEMBER] == [
         ("89064", NOVEMBER, earlier, earlier)
     ]
+
+
+async def test_sync_logs_are_json_with_summary_fields(
+    engine: AsyncEngine, aemet: FakeAemet, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    aemet.envelopes["2025-11"] = [success_envelope("2025-11")]
+    aemet.downloads["2025-11"] = ok(body(row("89064", "2025-11-15T11:05:00Z")))  # off the grid
+    october_download(aemet)
+
+    await run(engine, aemet)
+
+    formatter = JsonFormatter()
+    lines = [formatter.format(record) for record in caplog.records]
+    assert all("\n" not in line for line in lines)
+    entries = [json.loads(line) for line in lines]
+    [summary] = [entry for entry in entries if "ended" in entry]
+    assert summary["ended"] == "complete"
+    assert (summary["checked"], summary["not_started"]) == (1, 0)
+    assert summary["rows"] == 302  # October's recorded readings, both stations
+    [run_id] = {entry.get("run_id") for entry in entries if entry["logger"] == sync.__name__}
+    assert isinstance(run_id, str)
+    assert re.fullmatch(r"[0-9a-f]{32}", run_id)
+    assert summary["failed"] == ["2025-11"]
+    assert summary["first_unprocessed"] is None
+    assert isinstance(summary["elapsed_seconds"], float)
+    assert summary["elapsed_seconds"] >= 0
+    assert "complete" not in summary["message"]
+    assert all(KEY not in line and "opendata.aemet.es/sh/" not in line for line in lines)
+
+
+@pytest.mark.usefixtures("restored_root_logger")
+def test_sync_main_logs_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_environment(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://nobody:none@db.invalid:5432/none")
+    monkeypatch.setenv("AEMET_API_KEY", KEY)
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+
+    async def no_run(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(sync, "_run", no_run)
+
+    assert main(["once"]) == 0
+    root = logging.getLogger()
+    assert root.level == logging.DEBUG
+    assert [type(handler.formatter) for handler in root.handlers] == [JsonFormatter]
 
 
 async def test_deadline_stops_new_work_and_the_next_run_resumes(

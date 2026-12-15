@@ -130,7 +130,7 @@ async def test_lock_and_session_rules(postgres: Postgres, caplog: pytest.LogCapt
         ("89064", datetime(2025, 11, 1, tzinfo=UTC)),
         ("89070", datetime(2025, 11, 1, tzinfo=UTC)),
     ]
-    assert any("ended=aborted" in record.getMessage() for record in caplog.records)
+    assert any(getattr(record, "ended", None) == "aborted" for record in caplog.records)
 
 
 @pytest.mark.anyio
