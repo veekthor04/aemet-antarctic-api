@@ -18,7 +18,8 @@ from aemet_antarctic.core.observations import MonthWindow, Observation, StationI
 from aemet_antarctic.entrypoints import sync
 from aemet_antarctic.entrypoints.sync import Ended, from_refusal, main
 from aemet_antarctic.logging import JsonFormatter
-from tests.helpers import Postgres, clear_environment
+from tests.api.builders import PATH, app_at_now, serving
+from tests.helpers import Postgres, api_settings, clear_environment
 from tests.sync.builders import (
     KEY,
     NO_DATA,
@@ -39,6 +40,7 @@ from tests.unit.aemet.builders import body, fixture, row
 
 pytestmark = pytest.mark.anyio
 
+SEPTEMBER = datetime(2025, 9, 1, tzinfo=UTC)
 OCTOBER = datetime(2025, 10, 1, tzinfo=UTC)
 NOVEMBER = datetime(2025, 11, 1, tzinfo=UTC)
 DECEMBER = datetime(2025, 12, 1, tzinfo=UTC)
@@ -73,15 +75,18 @@ async def test_first_run_fills_the_store_and_the_next_finds_nothing_due(
     second = await run(engine, aemet)
 
     assert first is not None
-    assert (first.ended, first.exit_status, first.checked) == (Ended.COMPLETE, 0, 2)
-    assert first_months == ["2025-11", "2025-10"]
+    assert (first.ended, first.exit_status, first.checked) == (Ended.COMPLETE, 0, 3)
+    assert first_months == ["2025-11", "2025-10", "2025-09"]
     rows = await stored_rows(engine)
     assert len(rows) == 302
     assert {station for station, _ in rows} == {"89064", "89070"}
     october_checked_at = START + timedelta(seconds=10)  # the next envelope attempt, paced
+    september_checked_at = START + timedelta(seconds=20)
     assert await ledger(engine) == [
+        ("89064", SEPTEMBER, OCTOBER, september_checked_at),
         ("89064", OCTOBER, NOVEMBER, october_checked_at),
         ("89064", NOVEMBER, START, START),
+        ("89070", SEPTEMBER, OCTOBER, september_checked_at),
         ("89070", OCTOBER, NOVEMBER, october_checked_at),
         ("89070", NOVEMBER, START, START),
     ]
@@ -90,13 +95,29 @@ async def test_first_run_fills_the_store_and_the_next_finds_nothing_due(
     assert aemet.months == first_months
 
 
+async def test_a_first_load_covers_the_first_madrid_midnight(
+    engine: AsyncEngine, aemet: FakeAemet
+) -> None:
+    await run(engine, aemet, history_start=date(2025, 10, 1))
+
+    url = engine.url.render_as_string(hide_password=False)
+    settings = api_settings(url).model_copy(update={"history_start": date(2025, 10, 1)})
+    async with serving(app_at_now(settings)) as client:
+        response = await client.get(
+            f"{PATH}?station=89064,89070&start=2025-10-01T00:00:00&end=2025-10-02T00:00:00"
+        )
+
+    assert "2025-09" in aemet.months
+    assert response.status_code == 200, response.text
+
+
 async def test_rows_count_only_what_the_store_wrote(engine: AsyncEngine, aemet: FakeAemet) -> None:
     october_download(aemet)
 
     first = await run(engine, aemet)
     again = await run(engine, aemet, start=date(2025, 10, 1))  # the same October, unchanged
 
-    assert aemet.months == ["2025-11", "2025-10", "2025-10", "2025-11"]
+    assert aemet.months == ["2025-11", "2025-10", "2025-09", "2025-10", "2025-11"]
     assert first is not None
     assert first.rows == 302
     assert again is not None
@@ -111,7 +132,7 @@ async def test_hourly_runs_recheck_the_recent_months_every_time(
 
     second = await run(engine, aemet)
 
-    assert aemet.months == ["2025-11", "2025-10", "2025-11", "2025-10"]
+    assert aemet.months == ["2025-11", "2025-10", "2025-09", "2025-11", "2025-10"]
     assert second is not None
     assert second.checked == 2
 
@@ -150,16 +171,17 @@ async def test_envelope_attempts_are_paced_with_retries(
 
     summary = await run(engine, aemet, history_start=date(2025, 9, 1))
 
-    assert aemet.months == ["2025-11", "2025-11", "2025-11", "2025-10", "2025-09"]
+    assert aemet.months == ["2025-11", "2025-11", "2025-11", "2025-10", "2025-09", "2025-08"]
     gaps = [later - earlier for earlier, later in zip(aemet.times, aemet.times[1:], strict=False)]
     assert all(gap >= timedelta(seconds=10) for gap in gaps)
     assert gaps[0] >= timedelta(seconds=10)
     assert gaps[1] >= timedelta(seconds=20)
     assert gaps[3] >= timedelta(seconds=30)
     assert summary is not None
-    assert (summary.ended, summary.checked) == (Ended.COMPLETE, 3)
+    assert (summary.ended, summary.checked) == (Ended.COMPLETE, 4)
     assert {entry[1] for entry in await ledger(engine)} == {
-        datetime(2025, 9, 1, tzinfo=UTC),
+        datetime(2025, 8, 1, tzinfo=UTC),
+        SEPTEMBER,
         OCTOBER,
         NOVEMBER,
     }
@@ -238,7 +260,7 @@ async def test_short_pause_is_waited_out_in_the_same_run(
     assert aemet.months[:2] == ["2025-11", "2025-11"]
     assert aemet.times[1] - aemet.times[0] >= timedelta(seconds=30)
     assert summary is not None
-    assert (summary.ended, summary.checked) == (Ended.COMPLETE, 2)
+    assert (summary.ended, summary.checked) == (Ended.COMPLETE, 3)
     assert await cooldown(engine) is None
 
 
@@ -293,7 +315,7 @@ async def test_malformed_month_is_skipped_and_later_months_continue(
 
     summary = await run(engine, aemet)
 
-    assert aemet.months == ["2025-11", "2025-10"]
+    assert aemet.months == ["2025-11", "2025-10", "2025-09"]
     assert summary is not None
     assert (summary.ended, summary.exit_status) == (Ended.COMPLETE, 1)
     assert summary.failed == (MonthWindow.of(2025, 11),)
@@ -322,7 +344,7 @@ async def test_sync_logs_are_json_with_summary_fields(
     entries = [json.loads(line) for line in lines]
     [summary] = [entry for entry in entries if "ended" in entry]
     assert summary["ended"] == "complete"
-    assert (summary["checked"], summary["not_started"]) == (1, 0)
+    assert (summary["checked"], summary["not_started"]) == (2, 0)
     assert summary["rows"] == 302  # October's recorded readings, both stations
     [run_id] = {entry.get("run_id") for entry in entries if entry["logger"] == sync.__name__}
     assert isinstance(run_id, str)
@@ -362,7 +384,7 @@ async def test_deadline_stops_new_work_and_the_next_run_resumes(
 
     for month in ("2025-07", "2025-08", "2025-09", "2025-10", "2025-11"):
         aemet.envelopes[month] = [slow_no_data]
-    history = date(2025, 7, 1)
+    history = date(2025, 8, 1)  # July, the month before, is fetched as well
 
     summary = await run(engine, aemet, history_start=history)
     first_months = aemet.months.copy()
@@ -393,7 +415,7 @@ async def test_no_month_starts_after_the_deadline_even_after_a_wait(
 
     assert aemet.months == ["2025-11"]
     assert summary is not None
-    assert (summary.ended, summary.checked, summary.not_started) == (Ended.DEADLINE, 1, 1)
+    assert (summary.ended, summary.checked, summary.not_started) == (Ended.DEADLINE, 1, 2)
     assert summary.first_unprocessed == MonthWindow.of(2025, 10)
 
 
@@ -418,7 +440,7 @@ async def test_slow_session_check_never_shortens_the_gap_between_envelopes(
 
     await run(engine, aemet)
 
-    assert aemet.months == ["2025-11", "2025-10"]
+    assert aemet.months == ["2025-11", "2025-10", "2025-09"]
     assert aemet.times[1] - aemet.times[0] >= timedelta(seconds=10)
 
 
@@ -436,7 +458,7 @@ async def test_slow_session_check_never_starts_a_month_after_the_deadline(
 
     assert aemet.months == ["2025-11"]
     assert summary is not None
-    assert (summary.ended, summary.not_started) == (Ended.DEADLINE, 1)
+    assert (summary.ended, summary.not_started) == (Ended.DEADLINE, 2)
 
 
 async def test_malformed_month_with_a_long_pause_still_counts_as_failed(

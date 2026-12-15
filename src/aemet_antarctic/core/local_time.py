@@ -4,7 +4,7 @@ Madrid's rules come from the system time-zone database; the DST tests guard it.
 """
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Final, Self
 from zoneinfo import ZoneInfo
 
@@ -85,6 +85,13 @@ def to_madrid(instant: datetime) -> datetime:
     if instant.utcoffset() is None:
         raise ValueError(f"cannot render naive datetime {instant.isoformat()}")
     return instant.astimezone(MADRID)
+
+
+def madrid_midnight(day: date) -> datetime:
+    """The UTC instant at which `day` starts in Madrid."""
+    # Madrid midnight exists and is unambiguous since 1978 (clocks change at 02:00 and 03:00),
+    # before the stations' history starts in 1988; zoneinfo shows midnight changes up to 1977.
+    return datetime.combine(day, time(), MADRID).astimezone(UTC)
 
 
 @dataclass(frozen=True, slots=True)

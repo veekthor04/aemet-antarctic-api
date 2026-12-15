@@ -4,11 +4,11 @@ import math
 import statistics
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Final, Protocol
 
-from aemet_antarctic.core.local_time import MADRID, TimeRange, to_madrid
+from aemet_antarctic.core.local_time import TimeRange, madrid_midnight, to_madrid
 from aemet_antarctic.core.observations import Field, next_month
 
 SLOT: Final = timedelta(minutes=10)
@@ -121,7 +121,7 @@ def _bucket_start(instant: datetime, period: Period) -> datetime:
         # replace keeps the fold, so the two 02:00 hours of autumn stay apart.
         return local.replace(minute=0, second=0, microsecond=0).astimezone(UTC)
     day = local.date() if period is Period.DAILY else local.date().replace(day=1)
-    return _madrid_midnight(day)
+    return madrid_midnight(day)
 
 
 def _next_start(start: datetime, period: Period) -> datetime:
@@ -132,14 +132,8 @@ def _next_start(start: datetime, period: Period) -> datetime:
         return start + timedelta(hours=1)
     first = to_madrid(start).date()
     if period is Period.DAILY:
-        return _madrid_midnight(first + timedelta(days=1))
-    return _madrid_midnight(next_month(first))
-
-
-def _madrid_midnight(day: date) -> datetime:
-    # Madrid midnight exists and is unambiguous since 1978 (clocks change at 02:00 and 03:00),
-    # before the stations' history starts in 1988; zoneinfo shows midnight changes up to 1977.
-    return datetime.combine(day, time(), MADRID).astimezone(UTC)
+        return madrid_midnight(first + timedelta(days=1))
+    return madrid_midnight(next_month(first))
 
 
 def _slots_before(instant: datetime) -> int:

@@ -38,10 +38,10 @@ def check(time_range: TimeRange) -> None:
 @pytest.mark.parametrize(
     "time_range",
     [
-        utc_range("2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"),  # first instant, exactly 31 days
+        utc_range("2024-12-31T23:00:00Z", "2025-01-31T23:00:00Z"),  # Madrid's whole first January
         utc_range("2026-12-14T11:00:00Z", "2026-12-14T12:00:00Z"),  # ends exactly at now
     ],
-    ids=["history start, 31 days", "ends at now"],
+    ids=["first Madrid month", "ends at now"],
 )
 def test_range_inside_the_bounds_passes(time_range: TimeRange) -> None:
     check(time_range)
@@ -50,9 +50,9 @@ def test_range_inside_the_bounds_passes(time_range: TimeRange) -> None:
 @pytest.mark.parametrize(
     ("time_range", "reason"),
     [
-        (utc_range("2024-12-31T23:59:59Z", "2025-01-01T01:00:00Z"), "before"),
+        (utc_range("2024-12-31T22:59:59Z", "2025-01-01T01:00:00Z"), "before"),
         (utc_range("2026-12-14T11:00:00Z", "2026-12-14T12:00:01Z"), "after"),
-        (utc_range("2025-03-01T00:00:00Z", "2025-04-01T00:00:01Z"), "31 days"),
+        (utc_range("2025-03-01T00:00:00Z", "2025-04-01T01:00:01Z"), "31 days"),
     ],
     ids=["before history", "after now", "over the limit"],
 )
@@ -60,7 +60,24 @@ def test_range_outside_the_bounds_is_refused(time_range: TimeRange, reason: str)
     with pytest.raises(UnsupportedRangeError, match=reason) as refused:
         check(time_range)
 
-    assert (refused.value.start, refused.value.end) == (at("2025-01-01T00:00:00Z"), NOW)
+    assert (refused.value.start, refused.value.end) == (at("2024-12-31T23:00:00Z"), NOW)
+
+
+@pytest.mark.parametrize(
+    ("days", "longest"),
+    [
+        (31, utc_range("2025-03-01T00:00:00Z", "2025-04-01T01:00:00Z")),
+        (366, utc_range("2025-03-01T00:00:00Z", "2026-03-02T01:00:00Z")),
+        (3653, utc_range("2015-03-01T00:00:00Z", "2025-03-01T01:00:00Z")),
+    ],
+)
+def test_a_limit_allows_one_extra_hour_and_no_more(days: int, longest: TimeRange) -> None:
+    limit = timedelta(days=days)
+    second_longer = TimeRange(longest.start, longest.end + timedelta(seconds=1))
+
+    check_supported(longest, history_start=date(2005, 1, 1), now=NOW, limit=limit)
+    with pytest.raises(UnsupportedRangeError, match=f"longer than {days} days"):
+        check_supported(second_longer, history_start=date(2005, 1, 1), now=NOW, limit=limit)
 
 
 def test_missing_windows_per_utc_month() -> None:

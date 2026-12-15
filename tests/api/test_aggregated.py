@@ -65,7 +65,7 @@ def utc(text: str) -> datetime:
 
 
 FROM_2005 = date(2005, 1, 1)
-SUPPORTED_FROM_2005 = {"start": "2005-01-01T01:00:00+01:00", "end": "2026-12-14T13:00:00+01:00"}
+SUPPORTED_FROM_2005 = {"start": "2005-01-01T00:00:00+01:00", "end": "2026-12-14T13:00:00+01:00"}
 
 
 def from_2005(database_url: str) -> ApiSettings:
@@ -79,28 +79,28 @@ async def get(settings: ApiSettings, query: str) -> httpx.Response:
 
 
 @pytest.mark.parametrize(
-    ("aggregation", "exact_start", "over_start", "days"),
+    ("aggregation", "longest_start", "over_start", "days"),
     [
-        ("hourly", "2025-12-13T00:00:00Z", "2025-12-12T23:59:59Z", 366),
-        ("daily", "2016-12-13T00:00:00Z", "2016-12-12T23:59:59Z", 3653),
-        ("monthly", "2016-12-13T00:00:00Z", "2016-12-12T23:59:59Z", 3653),
+        ("hourly", "2025-12-12T23:00:00Z", "2025-12-12T22:59:59Z", 366),
+        ("daily", "2016-12-12T23:00:00Z", "2016-12-12T22:59:59Z", 3653),
+        ("monthly", "2016-12-12T23:00:00Z", "2016-12-12T22:59:59Z", 3653),
     ],
 )
 @pytest.mark.usefixtures("store")
 async def test_each_mode_has_its_range_limit(
-    api_database: str, aggregation: str, exact_start: str, over_start: str, days: int
+    api_database: str, aggregation: str, longest_start: str, over_start: str, days: int
 ) -> None:
     end = "end=2026-12-14T00:00:00Z"
 
-    exact = await get(
+    longest = await get(
         from_2005(api_database),
-        f"station=89064&aggregation={aggregation}&start={exact_start}&{end}",
+        f"station=89064&aggregation={aggregation}&start={longest_start}&{end}",
     )
     over = await get(
         from_2005(NO_DATABASE), f"station=89064&aggregation={aggregation}&start={over_start}&{end}"
     )
 
-    problem(exact, 503, "data_not_ready")  # past the bounds check, to coverage
+    problem(longest, 503, "data_not_ready")  # past the bounds check, to coverage
     body = problem(over, 422, "unsupported_range")
     assert body["detail"].startswith(f"the range is longer than {days} days")
     assert body["supported"] == SUPPORTED_FROM_2005
@@ -292,6 +292,26 @@ async def test_monthly_partial_month_counts_only_the_request(
     assert response.json()["results"][0]["data"] == [row("2025-11-01T00:00:00+01:00", 2.0, 2304, 1)]
 
 
+async def test_the_first_supported_year_is_whole(
+    client: httpx.AsyncClient, store: AsyncEngine
+) -> None:
+    december_2024 = MonthWindow.of(2024, 12)
+    first = reading(utc("2024-12-31T23:00:00Z"), temperature=2.0)  # 2025's first instant in Madrid
+    await save(store, with_rows([first]), december_2024)
+    for month in range(1, 13):
+        await save(store, MonthFetch((), {}, frozenset({JCI}), None), MonthWindow.of(2025, month))
+
+    response = await client.get(
+        f"{PATH}?station=89064&start=2025-01-01T00:00:00&end=2026-01-01T00:00:00"
+        "&aggregation=monthly&fields=temperature"
+    )
+
+    assert response.status_code == 200, response.text
+    data = response.json()["results"][0]["data"]
+    assert len(data) == 12
+    assert data[0] == row("2025-01-01T00:00:00+01:00", 2.0, 4464, 1)
+
+
 async def test_aggregated_unknown_acquisition_is_data_not_ready(
     client: httpx.AsyncClient,
 ) -> None:
@@ -410,8 +430,8 @@ async def test_month_reads_share_one_snapshot(
     ("aggregation", "start"),
     [
         ("hourly", "2026-12-06T00:00:00Z"),  # 8 days, past a 7-day limit
-        ("daily", "2026-11-13T23:59:59Z"),  # 30 days and a second, past a 30-day limit
-        ("monthly", "2026-11-13T23:59:59Z"),
+        ("daily", "2026-11-13T22:59:59Z"),  # a second over a 30-day limit and its extra hour
+        ("monthly", "2026-11-13T22:59:59Z"),
     ],
 )
 async def test_lowered_limits_are_enforced(aggregation: str, start: str) -> None:
