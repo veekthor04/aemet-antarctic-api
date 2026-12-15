@@ -157,7 +157,8 @@ def postgres() -> Iterator[Postgres]:
     )  # fmt: skip
     try:
         docker("start", container)
-        server = Postgres(int(docker("port", container, "5432/tcp").rsplit(":", 1)[1]))
+        port = int(docker("port", container, "5432/tcp").rsplit(":", 1)[1])
+        server = Postgres(container, port)
         _wait_until_ready(container)
         yield server
     finally:

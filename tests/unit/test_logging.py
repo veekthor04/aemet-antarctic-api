@@ -39,3 +39,19 @@ def test_records_are_single_line_json_in_utc(capsys: pytest.CaptureFixture[str])
         assert before - slack <= datetime.fromisoformat(line["time"]) <= after + slack
     assert "Traceback" in second["exc_info"]
     assert "ValueError: broken" in second["exc_info"]
+
+
+@pytest.mark.usefixtures("restored_root_logger")
+def test_uvicorn_coloured_copy_of_the_message_is_left_out(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_logging("INFO")
+
+    logging.getLogger("uvicorn.error").info(
+        "Started server process [%d]", 7, extra={"color_message": "\x1b[36m%d\x1b[0m", "pid": 7}
+    )
+
+    line = json.loads(capsys.readouterr().out)
+    assert line["message"] == "Started server process [7]"
+    assert line["pid"] == 7
+    assert "color_message" not in line

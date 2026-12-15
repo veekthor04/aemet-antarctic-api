@@ -43,7 +43,7 @@ ATTEMPT_SPACING: Final = timedelta(seconds=10)  # six envelope attempts a minute
 # The waits before attempts 2, 3 and 4 of a month; their count bounds the attempts.
 BACKOFFS: Final = (timedelta(seconds=10), timedelta(seconds=20), timedelta(seconds=40))
 LONGEST_WAIT_IN_RUN: Final = timedelta(seconds=60)  # a longer Retry-After pauses the source
-LONGEST_STORED_PAUSE: Final = timedelta(hours=24)  # Q3: a bad header cannot stop syncing for good
+LONGEST_STORED_PAUSE: Final = timedelta(hours=24)  # a bad header cannot stop syncing for good
 
 log = logging.getLogger(__name__)
 # The current run's ID, put on every line this module logs while the run lasts.
@@ -319,9 +319,9 @@ def _too_long(wait: timedelta | None) -> TypeGuard[timedelta]:
     return wait is not None and wait > LONGEST_WAIT_IN_RUN
 
 
-def _label(window: MonthWindow | None) -> str:
-    """A month as `YYYY-MM` in logs; `-` for none."""
-    return "-" if window is None else f"{window.start:%Y-%m}"
+def _label(window: MonthWindow) -> str:
+    """A month as `YYYY-MM` in logs."""
+    return f"{window.start:%Y-%m}"
 
 
 def _log_summary(summary: RunSummary) -> None:

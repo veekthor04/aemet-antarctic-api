@@ -1,11 +1,12 @@
 """Plain helpers shared by tests."""
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -154,6 +155,7 @@ class Postgres:
 
     IMAGE: ClassVar[str] = "postgres:18"
 
+    container: str
     port: int
 
     def dsn(self, database: str) -> str:
@@ -163,6 +165,15 @@ class Postgres:
     def url(self, database: str) -> str:
         """A SQLAlchemy URL, as `DATABASE_URL` gives it."""
         return self.dsn(database).replace("postgresql://", "postgresql+psycopg://", 1)
+
+    @contextlib.contextmanager
+    def frozen(self) -> Iterator[None]:
+        """Stop the server's processes while its kernel still takes connections and packets."""
+        docker("pause", self.container)
+        try:
+            yield
+        finally:
+            docker("unpause", self.container)
 
     def new_database(self, name: str) -> str:
         """Create an empty database; its SQLAlchemy URL."""

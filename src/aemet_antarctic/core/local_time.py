@@ -5,7 +5,7 @@ Madrid's rules come from the system time-zone database; the DST tests guard it.
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Final, Self
+from typing import Final
 from zoneinfo import ZoneInfo
 
 MADRID: Final = ZoneInfo("Europe/Madrid")
@@ -25,7 +25,6 @@ class NonexistentLocalTimeError(TimeInputError):
 
     def __init__(self, value: datetime) -> None:
         super().__init__(f"{value.isoformat()} does not exist in Europe/Madrid")
-        self.value = value
 
 
 class AmbiguousLocalTimeError(TimeInputError):
@@ -33,7 +32,6 @@ class AmbiguousLocalTimeError(TimeInputError):
 
     def __init__(self, value: datetime, offsets: tuple[timedelta, timedelta]) -> None:
         super().__init__(f"{value.isoformat()} happens twice in Europe/Madrid")
-        self.value = value
         self.offsets = offsets
 
 
@@ -42,7 +40,6 @@ class TimeOutOfRangeError(TimeInputError):
 
     def __init__(self, value: datetime) -> None:
         super().__init__(f"{value.isoformat()} is out of range")
-        self.value = value
 
 
 class EmptyRangeError(TimeInputError):
@@ -106,8 +103,3 @@ class TimeRange:
             raise ValueError("a TimeRange holds aware UTC instants")
         if self.end <= self.start:
             raise EmptyRangeError(self.start, self.end)
-
-    @classmethod
-    def resolve(cls, start: datetime, end: datetime) -> Self:
-        """Resolve both bounds with `to_utc`; `EmptyRangeError` unless `end` is after `start`."""
-        return cls(to_utc(start), to_utc(end))

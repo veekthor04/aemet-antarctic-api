@@ -133,17 +133,11 @@ async def test_openapi_lists_the_aggregation_modes() -> None:
     async with serving(app_at_now(from_2005(NO_DATABASE))) as client:
         document: dict[str, Any] = (await client.get("/openapi.json")).json()
 
-    def listed(schema: dict[str, Any]) -> list[str]:
-        """The values a schema allows, following `$ref`, `anyOf`, `const` and `enum`."""
-        if "$ref" in schema:
-            return listed(document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]])
-        if "anyOf" in schema:
-            return [value for option in schema["anyOf"] for value in listed(option)]
-        return [schema["const"]] if "const" in schema else list(schema["enum"])
-
     parameters = document["paths"]["/v1/measurements"]["get"]["parameters"]
     schema = next(p for p in parameters if p["name"] == "aggregation")["schema"]
-    assert listed(schema) == ["none", "hourly", "daily", "monthly"]
+    # One string `enum`, not an `anyOf`: only then does Swagger UI offer a list.
+    assert (schema["type"], schema["default"]) == ("string", "none")
+    assert schema["enum"] == ["none", "hourly", "daily", "monthly"]
 
 
 def row(label: str, temperature: float | None, expected: int, samples: int) -> dict[str, Any]:

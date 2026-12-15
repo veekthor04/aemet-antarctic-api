@@ -36,6 +36,7 @@ def new_engine(
         raise ValueError("connect timeout >= 1 s, statement timeout >= 1 ms, pool wait > 0")
     engine = create_async_engine(
         url,
+        pool_pre_ping=True,  # a restart closes pooled connections; replace them before use
         pool_size=POOL_SIZE,
         max_overflow=MAX_OVERFLOW,
         pool_timeout=pool_wait.total_seconds(),

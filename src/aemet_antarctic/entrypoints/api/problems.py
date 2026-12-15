@@ -21,7 +21,8 @@ from aemet_antarctic.core.local_time import EmptyRangeError, to_madrid
 from aemet_antarctic.entrypoints.api.middleware import current_request
 
 STORAGE_DETAIL: Final = "database unreachable or too slow; retry shortly"
-STORAGE_RETRY_AFTER: Final = "5"  # seconds: D40's short retry hint
+# Seconds; short, as requests succeed as soon as the database is back.
+STORAGE_RETRY_AFTER: Final = "5"
 UNEXPECTED_DETAIL: Final = "unexpected error; quote the request_id when reporting it"
 
 log = logging.getLogger(__name__)
@@ -42,12 +43,9 @@ class Problem(BaseModel):
 
 _PROBLEM_CONTENT: Final = {"application/problem+json": {"schema": Problem.model_json_schema()}}
 # The OpenAPI entries for a route's problem responses, declared with `responses=`.
-STORAGE_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
-    500: {"description": "internal_error", "content": _PROBLEM_CONTENT},
-    503: {"description": "storage_unavailable", "content": _PROBLEM_CONTENT},
-}
-PROBLEM_RESPONSES: Final[dict[int | str, dict[str, Any]]] = STORAGE_RESPONSES | {
+PROBLEM_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     422: {"description": "invalid_input or unsupported_range", "content": _PROBLEM_CONTENT},
+    500: {"description": "internal_error", "content": _PROBLEM_CONTENT},
     503: {"description": "data_not_ready or storage_unavailable", "content": _PROBLEM_CONTENT},
 }
 
@@ -84,6 +82,7 @@ def add_problem_handlers(app: FastAPI) -> None:
     @app.exception_handler(OperationalError)
     @app.exception_handler(InterfaceError)
     @app.exception_handler(PoolTimeoutError)
+    @app.exception_handler(TimeoutError)  # a route's deadline for its database work
     async def storage_unavailable(_request: Request, error: Exception) -> JSONResponse:
         log.error(
             "storage unavailable",

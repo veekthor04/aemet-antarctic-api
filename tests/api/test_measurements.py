@@ -24,6 +24,7 @@ from aemet_antarctic.core.local_time import TimeRange
 from aemet_antarctic.core.observations import Field, MonthWindow, Observation, StationId
 from aemet_antarctic.entrypoints.api import measurements
 from aemet_antarctic.entrypoints.api.dependencies import get_now
+from aemet_antarctic.entrypoints.api.query import MeasurementsQuery
 from tests.api.builders import (
     NO_DATABASE,
     PATH,
@@ -264,6 +265,45 @@ async def test_time_and_parameter_errors_are_422_problems(
 
 
 @pytest.mark.parametrize(
+    "value",
+    [
+        "2025-10-26T24:00:00",
+        "2025-02-30T00:00:00",
+        "2025-10-26T23:59:60",
+        "2025-10-26T00:00:00+01:60",
+        "2025-10-26T00:00:00+24:00",
+        "2025-13-01T00:00:00",
+    ],
+)
+@pytest.mark.parametrize("name", ["start", "end"])
+async def test_a_time_that_names_no_real_time_is_invalid(
+    client: httpx.AsyncClient, name: str, value: str
+) -> None:
+    bounds = {"start": "2025-10-26T00:00:00Z", "end": "2025-10-26T01:00:00Z"}
+
+    response = await client.get(PATH, params={"station": "89064", **bounds, name: value})
+
+    detail = problem(response, 422, "invalid_input")["detail"]
+    assert detail == f"{name}: {value} is not a valid date and time"
+
+
+async def test_an_offset_with_minutes_decides_the_instant(
+    client: httpx.AsyncClient, store: AsyncEngine
+) -> None:
+    await save(store, recorded_october(), OCTOBER)
+
+    response = await client.get(
+        f"{PATH}?station=89064&start=2025-10-25T20:30:00-03:30&end=2025-10-26T05:40:00%2B05:30"
+    )
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["start"], response.json()["end"]) == (
+        "2025-10-26T02:00:00+02:00",
+        "2025-10-26T02:10:00+02:00",
+    )
+
+
+@pytest.mark.parametrize(
     "query",
     [
         "start=2024-12-31T22:59:59Z&end=2025-01-01T01:00:00Z",
@@ -475,30 +515,61 @@ async def test_supported_end_can_be_sent_back_as_end(
     problem(resent, 503, "data_not_ready")  # accepted as `end` and inside the bounds
 
 
-async def query_parameters(client: httpx.AsyncClient) -> dict[str, dict[str, Any]]:
-    """The OpenAPI document's query parameters for `/v1/measurements`, by name."""
+async def operation(client: httpx.AsyncClient) -> dict[str, Any]:
+    """The OpenAPI document's entry for `GET /v1/measurements`."""
     document = (await client.get("/openapi.json")).json()
-    parameters = document["paths"]["/v1/measurements"]["get"]["parameters"]
-    return {parameter["name"]: parameter for parameter in parameters}
+    entry: dict[str, Any] = document["paths"]["/v1/measurements"]["get"]
+    return entry
+
+
+async def query_parameters(client: httpx.AsyncClient) -> dict[str, dict[str, Any]]:
+    """The OpenAPI document's query parameters for `/v1/measurements`, by name.
+
+    Swagger UI shows a parameter's own `description`, not one inside its schema.
+    """
+    return {parameter["name"]: parameter for parameter in (await operation(client))["parameters"]}
+
+
+async def test_openapi_describes_the_answer_to_callers(client: httpx.AsyncClient) -> None:
+    description = " ".join((await operation(client))["description"].split())
+
+    assert "ten-minute reading" in description
+    assert "mean of an hour, day or month in Europe/Madrid time" in description
+    for internal in ("connection", "snapshot", "database", "store"):
+        assert internal not in description, internal
+
+
+async def test_openapi_describes_every_parameter(client: httpx.AsyncClient) -> None:
+    parameters = await query_parameters(client)
+
+    assert set(parameters) == {"station", "start", "end", "aggregation", "fields"}
+    assert all(parameter.get("description") for parameter in parameters.values()), parameters
 
 
 async def test_openapi_documents_stations_by_id_or_name(client: httpx.AsyncClient) -> None:
     station = (await query_parameters(client))["station"]
 
     assert station["schema"]["items"] == {"type": "string"}
-    assert "Juan Carlos I" in station["schema"]["description"]
+    for text in ("89064", "Juan Carlos I", "89070", "Gabriel de Castilla"):
+        assert text in station.get("description", ""), text
 
 
 async def test_openapi_documents_fields_comma_separated(client: httpx.AsyncClient) -> None:
     fields = (await query_parameters(client))["fields"]
 
-    assert "comma-separated" in fields["schema"].get("description", "")
+    assert "comma-separated" in fields.get("description", "")
+    assert fields["schema"]["items"] == {"enum": ["temperature", "pressure", "wind_speed"]}
 
 
-@pytest.mark.parametrize("name", ["start", "end"])
-async def test_openapi_documents_the_exact_time_form(client: httpx.AsyncClient, name: str) -> None:
-    schema = (await query_parameters(client))[name]["schema"]
-    assert {"pattern", "description"} <= schema.keys(), schema
+@pytest.mark.parametrize(
+    ("name", "bound"), [("start", "included in the range"), ("end", "not included in the range")]
+)
+async def test_openapi_documents_the_exact_time_form(
+    client: httpx.AsyncClient, name: str, bound: str
+) -> None:
+    parameter = (await query_parameters(client))[name]
+    schema = parameter["schema"]
+    description = parameter.get("description", "")
     pattern = re.compile(schema["pattern"])
 
     assert (schema["type"], "format" in schema) == ("string", False)
@@ -515,15 +586,15 @@ async def test_openapi_documents_the_exact_time_form(client: httpx.AsyncClient, 
             "x2025-10-26T01:00:00Z",
         )
     ] == [True, True, True, True, False, False, False, False]
-    assert "Europe/Madrid" in schema["description"]
-    assert "%2B" in schema["description"]
+    for text in (f", {bound}", "YYYY-MM-DDTHH:MM:SS", "Europe/Madrid", "%2B"):
+        assert text in description, text
 
 
 @pytest.mark.parametrize("fields", [None, ["temperature,pressure"]], ids=["default", "given"])
 def test_parsed_query_holds_read_only_collections(fields: list[str] | None) -> None:
     given = {"fields": fields} if fields else {}
 
-    query = measurements.MeasurementsQuery.model_validate(
+    query = MeasurementsQuery.model_validate(
         {"station": ["89064"], "start": "2025-10-26T00:00:00Z", "end": "2025-10-26T01:00:00Z"}
         | given
     )

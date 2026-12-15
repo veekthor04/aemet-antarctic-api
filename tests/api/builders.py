@@ -2,12 +2,13 @@
 
 import contextlib
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from aemet_antarctic.adapters.aemet.client import MonthFetch
 from aemet_antarctic.adapters.db.store import save_month
@@ -20,6 +21,9 @@ NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 PATH = "/v1/measurements"
 # Nothing listens on port 1: any connection attempt fails, so a 422 proves none was made.
 NO_DATABASE = "postgresql+psycopg://test:test@127.0.0.1:1/none"
+# How long after a deadline the answer may come: psycopg first tries to cancel the query on the
+# silent server, then closes the connection.
+SLOWEST_CLOSE = timedelta(seconds=15)
 
 
 async def save(
@@ -52,6 +56,13 @@ async def serving(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
         ) as client,
     ):
         yield client
+
+
+def connections_in_use(app: FastAPI) -> int:
+    """How many connections the app's pool has handed out and not got back."""
+    pool = app.state.engine.pool
+    assert isinstance(pool, AsyncAdaptedQueuePool)
+    return pool.checkedout()
 
 
 def window(station_id: str, start: str, end: str) -> dict[str, str]:

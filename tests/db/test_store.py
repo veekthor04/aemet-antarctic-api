@@ -65,7 +65,8 @@ async def test_saves_a_month_with_its_coverage(postgres: Postgres) -> None:
     observations, station_names = parse_download(
         fixture("download_89064_89070_2025-10-26.json"), OCTOBER, set(StationId)
     )
-    # D4: an all-missing reading is stored too; the recording has none, so one is blanked.
+    # An all-missing reading is stored too, since AEMET did answer; the recording has none, so
+    # one is blanked.
     last = dataclasses.replace(observations[-1], temperature=None, pressure=None, wind_speed=None)
     fetch = MonthFetch((*observations[:-1], last), station_names, frozenset(), None)
 

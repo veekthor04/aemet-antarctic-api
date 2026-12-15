@@ -37,7 +37,8 @@ services:
     build: .
     # As PID 1 the shell would ignore the stop signal during the first run. With an init, stopping then
     # kills the sync mid-month, which is safe: its open transaction rolls back and the lock goes with
-    # its session.
+    # its session. During an hourly run supercronic waits for the sync, so Docker ends it after its
+    # grace period, which is just as safe.
     init: true
     command:
       - sh
