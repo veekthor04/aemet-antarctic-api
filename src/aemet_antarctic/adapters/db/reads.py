@@ -3,8 +3,9 @@
 import contextlib
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import RowMapping, select
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from aemet_antarctic.adapters.db.models import (
@@ -66,8 +67,12 @@ async def read_names(
 
 async def read_observations(
     conn: AsyncConnection, station: StationId, time_range: TimeRange, fields: Sequence[Field]
-) -> Sequence[RowMapping]:
-    """The station's rows in `[start, end)` in time order: `observed_at` and the given fields."""
+) -> Sequence[Row[Any]]:
+    """The station's rows in `[start, end)` in time order: `observed_at` and the given fields.
+
+    Rows, not mappings: each value is an attribute named like an `Observation`'s, as `aggregate`
+    reads it.
+    """
     o = ObservationRow
     columns = ObservationRow.__table__.c
     rows = await conn.execute(
@@ -79,7 +84,7 @@ async def read_observations(
         )
         .order_by(o.observed_at)
     )
-    return rows.mappings().all()
+    return rows.all()
 
 
 async def read_success_times(conn: AsyncConnection) -> dict[tuple[StationId, datetime], datetime]:

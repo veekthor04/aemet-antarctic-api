@@ -11,6 +11,8 @@ services:
       # A smaller archive than production's 2005-01 default, for a quick local first run.
       HISTORY_START: ${HISTORY_START:-2025-01}
       RAW_LIMIT_DAYS: ${RAW_LIMIT_DAYS:-31}
+      HOURLY_LIMIT_DAYS: ${HOURLY_LIMIT_DAYS:-366}
+      DAILY_LIMIT_DAYS: ${DAILY_LIMIT_DAYS:-3653}
     ports:
       - "127.0.0.1:${API_PUBLISHED_PORT:-8000}:8000"
     depends_on:

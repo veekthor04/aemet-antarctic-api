@@ -1,14 +1,15 @@
 """Group one station's readings into Madrid hours, days or months with per-field means."""
 
 import math
+import statistics
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
-from typing import Final
+from typing import Final, Protocol
 
 from aemet_antarctic.core.local_time import MADRID, TimeRange, to_madrid
-from aemet_antarctic.core.observations import Field, Observation, next_month
+from aemet_antarctic.core.observations import Field, next_month
 
 SLOT: Final = timedelta(minutes=10)
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
@@ -22,6 +23,16 @@ class Period(StrEnum):
     MONTHLY = "monthly"
 
 
+class Reading(Protocol):
+    """A reading with its instant; `aggregate` reads each requested field by name, as an attribute.
+
+    An `Observation` is one; so is a stored row, already validated when it was written.
+    """
+
+    @property
+    def observed_at(self) -> datetime: ...
+
+
 @dataclass(frozen=True, slots=True)
 class Bucket:
     """One period's means and sample counts; `start` is the Madrid bucket start as aware UTC."""
@@ -33,7 +44,7 @@ class Bucket:
 
 
 def aggregate(
-    observations: Iterable[Observation],
+    observations: Iterable[Reading],
     time_range: TimeRange,
     period: Period,
     fields: Sequence[Field],
@@ -57,7 +68,7 @@ def aggregate(
             pending = next(readings, None)
         yield Bucket(
             start=start,
-            means={field: math.fsum(v) / len(v) if v else None for field, v in values.items()},
+            means={field: _mean(v) if v else None for field, v in values.items()},
             expected=_slots_before(min(end, time_range.end))
             - _slots_before(max(start, time_range.start)),
             samples={field: len(v) for field, v in values.items()},
@@ -65,9 +76,31 @@ def aggregate(
         start = end
 
 
-def _ordered_within(
-    observations: Iterable[Observation], time_range: TimeRange
-) -> Iterator[Observation]:
+def _mean(values: list[float]) -> float:
+    try:
+        return math.fsum(values) / len(values)
+    except OverflowError:
+        # Values near the float maximum overflow fsum's sum; statistics.mean sums exactly, as
+        # fractions, which is slow but only needed here. Dividing first would lose cancellation.
+        return statistics.mean(values)
+
+
+def madrid_months(time_range: TimeRange) -> tuple[TimeRange, ...]:
+    """The range cut at each Europe/Madrid month start, in order, covering it exactly.
+
+    Every hourly, daily and monthly bucket fits inside one Madrid month, so aggregating each piece
+    separately gives the same buckets as the whole range.
+    """
+    pieces = []
+    start = time_range.start
+    while start < time_range.end:
+        end = min(_next_start(_bucket_start(start, Period.MONTHLY), Period.MONTHLY), time_range.end)
+        pieces.append(TimeRange(start, end))
+        start = end
+    return tuple(pieces)
+
+
+def _ordered_within(observations: Iterable[Reading], time_range: TimeRange) -> Iterator[Reading]:
     previous: datetime | None = None
     for observation in observations:
         if previous is not None and observation.observed_at < previous:

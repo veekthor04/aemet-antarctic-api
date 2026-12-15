@@ -5,12 +5,13 @@ table.
 """
 
 import math
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from aemet_antarctic.core.aggregation import Bucket, Period, aggregate
+from aemet_antarctic.core.aggregation import Bucket, Period, aggregate, madrid_months
 from aemet_antarctic.core.local_time import TimeRange, to_madrid
 from aemet_antarctic.core.observations import Field, Observation, StationId
 from tests.helpers import at
@@ -246,6 +247,38 @@ def test_mean_is_not_rounded() -> None:
     assert math.isclose(mean, 0.1 / 6, rel_tol=0, abs_tol=1e-12)
 
 
+def test_mean_of_extreme_finite_values_does_not_overflow() -> None:
+    readings = [_reading("2026-07-01T12:00:00Z", 1e308), _reading("2026-07-01T12:10:00Z", 1e308)]
+
+    [bucket] = aggregate(
+        readings, _range("2026-07-01T12:00:00Z", "2026-07-01T13:00:00Z"), Period.HOURLY, ALL_FIELDS
+    )
+
+    assert bucket.means[Field.TEMPERATURE] == 1e308
+
+
+def _hourly_temperature_mean(temperatures: list[float]) -> float | None:
+    readings = [
+        _reading(f"2026-07-01T12:{index * 10:02d}:00Z", temperature)
+        for index, temperature in enumerate(temperatures)
+    ]
+    [bucket] = aggregate(
+        readings, _range("2026-07-01T12:00:00Z", "2026-07-01T13:00:00Z"), Period.HOURLY, ALL_FIELDS
+    )
+    return bucket.means[Field.TEMPERATURE]
+
+
+def test_mean_of_three_largest_floats_is_the_largest_float() -> None:
+    assert _hourly_temperature_mean([sys.float_info.max] * 3) == sys.float_info.max
+
+
+def test_mean_keeps_cancellation_between_large_values() -> None:
+    mean = _hourly_temperature_mean([1e17, -99999999999999984.0, 0.0])
+
+    assert mean is not None
+    assert math.isclose(mean, 16 / 3, rel_tol=0, abs_tol=1e-12)
+
+
 def test_fields_are_averaged_independently() -> None:
     readings = [
         _reading("2026-07-01T12:00:00Z", 1.0, None, None),
@@ -312,3 +345,16 @@ def test_reads_lazily_and_refuses_unordered_input() -> None:
     assert read[-1].observed_at == at("2026-07-01T13:00:00Z")
     with pytest.raises(ValueError, match="order"):
         list(aggregate(unordered, time_range, Period.HOURLY, ALL_FIELDS))
+
+
+def test_madrid_months_cut_at_local_month_starts() -> None:
+    within_october = _range("2026-10-24T23:00:00Z", "2026-10-25T03:00:00Z")
+
+    pieces = madrid_months(_range("2026-02-15T00:00:00+01:00", "2026-04-15T00:00:00+02:00"))
+
+    assert pieces == (
+        _range("2026-02-14T23:00:00Z", "2026-02-28T23:00:00Z"),
+        _range("2026-02-28T23:00:00Z", "2026-03-31T22:00:00Z"),
+        _range("2026-03-31T22:00:00Z", "2026-04-14T22:00:00Z"),
+    )
+    assert madrid_months(within_october) == (within_october,)

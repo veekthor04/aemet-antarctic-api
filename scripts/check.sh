@@ -15,4 +15,5 @@ else
 fi
 run mypy
 # The measurements API tests need PostgreSQL (Docker), so only the gate runs them.
-run pytest tests/unit tests/api --ignore=tests/api/test_measurements.py
+run pytest tests/unit tests/api --ignore=tests/api/test_measurements.py \
+  --ignore=tests/api/test_aggregated.py

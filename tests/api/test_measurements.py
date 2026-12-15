@@ -7,28 +7,33 @@ download (`tests/fixtures/aemet/download_89064_89070_2025-10-26.json`).
 import dataclasses
 import json
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import RowMapping, delete, func, select, update
+from sqlalchemy import Row, func, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from aemet_antarctic.adapters.aemet.client import MonthFetch
 from aemet_antarctic.adapters.aemet.payload import parse_download
-from aemet_antarctic.adapters.db.engine import new_engine
-from aemet_antarctic.adapters.db.models import ObservationRow, Station, StationMonth
 from aemet_antarctic.adapters.db.reads import read_observations
-from aemet_antarctic.adapters.db.store import save_month
 from aemet_antarctic.core.local_time import TimeRange
 from aemet_antarctic.core.observations import Field, MonthWindow, Observation, StationId
 from aemet_antarctic.entrypoints.api import measurements
-from aemet_antarctic.entrypoints.api.app import create_app
 from aemet_antarctic.entrypoints.api.dependencies import get_now
-from tests.helpers import Postgres, api_settings, migrated_database
+from tests.api.builders import (
+    NO_DATABASE,
+    PATH,
+    app_at_now,
+    problem,
+    save,
+    serving,
+    window,
+)
+from tests.helpers import api_settings
 from tests.unit.aemet.builders import fixture
 
 pytestmark = pytest.mark.anyio
@@ -37,8 +42,6 @@ JCI = StationId.JUAN_CARLOS_I
 GDC = StationId.GABRIEL_DE_CASTILLA
 SEPTEMBER = MonthWindow.of(2025, 9)
 OCTOBER = MonthWindow.of(2025, 10)
-NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
-PATH = "/v1/measurements"
 # 02:00+02:00 to 03:00+01:00 on 2025-10-26: the repeated hour, both times (00:00Z to 02:00Z).
 REPEATED_HOUR = "start=2025-10-26T02:00:00%2B02:00&end=2025-10-26T03:00:00%2B01:00"
 DAY = "start=2025-10-26T00:00:00Z&end=2025-10-27T00:00:00Z"
@@ -90,76 +93,10 @@ def reading(text: str, station: StationId = JCI) -> Observation:
     return Observation(station, datetime.fromisoformat(text), 1.0, 950.0, 3.0)
 
 
-async def save(
-    engine: AsyncEngine,
-    fetch: MonthFetch,
-    window: MonthWindow = OCTOBER,
-    checked_until: datetime | None = None,
-) -> None:
-    """Commit a month and its coverage, checked to the window's end unless told otherwise."""
-    async with engine.begin() as conn:
-        await save_month(conn, window, fetch, checked_until=checked_until or window.end, now=NOW)
-
-
-@pytest.fixture(scope="module")
-def api_database(postgres: Postgres) -> str:
-    return migrated_database(postgres, "api")
-
-
-@pytest.fixture
-async def store(api_database: str) -> AsyncIterator[AsyncEngine]:
-    """The API's database, emptied of every reading, name and ledger row first."""
-    engine = new_engine(api_database)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(delete(ObservationRow))
-            await conn.execute(delete(StationMonth))
-            await conn.execute(update(Station).values(name=None))
-        yield engine
-    finally:
-        await engine.dispose()
-
-
-@pytest.fixture
-def app(api_database: str) -> FastAPI:
-    """The app with `now` fixed and history from 2025-01."""
-    app = create_app(api_settings(api_database))
-    app.dependency_overrides[get_now] = lambda: NOW
-    return app
-
-
-@pytest.fixture
-async def client(store: AsyncEngine, app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
-    """A client for the app, its lifespan running."""
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-            base_url="http://test",
-            trust_env=False,
-        ) as client,
-    ):
-        yield client
-
-
-def window(station_id: str, start: str, end: str) -> dict[str, str]:
-    return {"station_id": station_id, "start": start, "end": end}
-
-
-def problem(response: httpx.Response, status: int, code: str) -> dict[str, Any]:
-    """The problem body, after checking its status, media type and code."""
-    assert response.status_code == status, response.text
-    assert response.headers["content-type"] == "application/problem+json"
-    body: dict[str, Any] = response.json()
-    assert (body["status"], body["code"], body["type"]) == (status, code, "about:blank")
-    assert body["title"] == {422: "Unprocessable Content", 503: "Service Unavailable"}[status]
-    return body
-
-
 async def test_raw_rows_cross_the_repeated_hour_in_madrid_time(
     client: httpx.AsyncClient, store: AsyncEngine
 ) -> None:
-    await save(store, recorded_october())
+    await save(store, recorded_october(), OCTOBER)
 
     response = await client.get(f"{PATH}?station=89070&station=89064&{REPEATED_HOUR}")
 
@@ -178,7 +115,7 @@ async def test_only_requested_fields_and_nulls_are_returned(
         else o
         for o in fetch.observations
     )
-    await save(store, dataclasses.replace(fetch, observations=observations))
+    await save(store, dataclasses.replace(fetch, observations=observations), OCTOBER)
 
     chosen = await client.get(
         f"{PATH}?station=89064&{REPEATED_HOUR}&fields=wind_speed,temperature,wind_speed"
@@ -218,7 +155,7 @@ async def test_only_requested_fields_and_nulls_are_returned(
 async def test_stations_by_id_or_name_in_any_case(
     client: httpx.AsyncClient, store: AsyncEngine, stations: str, expected: list[str]
 ) -> None:
-    await save(store, recorded_october())
+    await save(store, recorded_october(), OCTOBER)
 
     response = await client.get(f"{PATH}?{stations}&{REPEATED_HOUR}")
 
@@ -240,7 +177,7 @@ async def test_unknown_empty_or_missing_station_is_invalid(
 async def test_naive_time_is_madrid_local_time(
     client: httpx.AsyncClient, store: AsyncEngine
 ) -> None:
-    await save(store, recorded_october())
+    await save(store, recorded_october(), OCTOBER)
 
     response = await client.get(
         f"{PATH}?station=89064&start=2025-10-26T01:00:00&end=2025-10-26T01:10:00Z"
@@ -284,7 +221,6 @@ START_AND_END = "start=2025-10-26T00:00:00Z&end=2025-10-26T01:00:00Z"
         ),
         ("start=2025-10-26T01:00&end=2025-10-26T04:00:00Z", "start: expected YYYY-MM-DD"),
         ("start=0001-01-01T00:00:00%2B01:00&end=2025-10-26T04:00:00Z", "start: 0001-01-01"),
-        (f"{START_AND_END}&aggregation=hourly", "aggregation: "),
         (f"{START_AND_END}&fields=humidity", "fields: "),
         (f"{START_AND_END}&fields=Temperature", "fields: "),
         (f"{START_AND_END}&fields=", "fields: an entry is empty"),
@@ -312,7 +248,7 @@ START_AND_END = "start=2025-10-26T00:00:00Z&end=2025-10-26T01:00:00Z"
     ],
     ids=[
         "ambiguous", "spring gap", "empty", "year one empty", "year 9999 empty", "no seconds",
-        "year one", "hourly", "unknown field",
+        "year one", "unknown field",
         "field case", "empty fields", "unknown parameter", "fraction", "space", "basic form",
         "date only", "unix", "offset minute 60", "offset hour 24", "offset hour 99", "hour 24",
         "unencoded plus", "no end", "start twice", "end twice",
@@ -364,13 +300,16 @@ async def test_unknown_acquisition_is_data_not_ready(
         o for o in fetch.observations if o.station_id == JCI and o.observed_at < cutoff
     )
     await save(
-        store, MonthFetch(jci_morning, {JCI: JCI_NAME}, frozenset(), None), checked_until=cutoff
+        store,
+        MonthFetch(jci_morning, {JCI: JCI_NAME}, frozenset(), None),
+        OCTOBER,
+        checked_until=cutoff,
     )
     reads: list[StationId] = []
 
     async def recording_read(
         conn: AsyncConnection, station: StationId, time_range: TimeRange, fields: Sequence[Field]
-    ) -> Sequence[RowMapping]:
+    ) -> Sequence[Row[Any]]:
         reads.append(station)
         return []
 
@@ -392,7 +331,9 @@ async def test_acquired_morning_is_served(client: httpx.AsyncClient, store: Asyn
     fetch = recorded_october()
     cutoff = datetime(2025, 10, 26, 12, 0, tzinfo=UTC)
     morning = tuple(o for o in fetch.observations if o.observed_at < cutoff)
-    await save(store, MonthFetch(morning, fetch.names, frozenset(), None), checked_until=cutoff)
+    await save(
+        store, MonthFetch(morning, fetch.names, frozenset(), None), OCTOBER, checked_until=cutoff
+    )
 
     response = await client.get(
         f"{PATH}?station=89064,89070&start=2025-10-26T00:00:00Z&end=2025-10-26T12:00:00Z"
@@ -405,7 +346,7 @@ async def test_acquired_morning_is_served(client: httpx.AsyncClient, store: Asyn
 async def test_checked_empty_is_an_empty_success(
     client: httpx.AsyncClient, store: AsyncEngine
 ) -> None:
-    await save(store, MonthFetch((), {}, frozenset({GDC}), None))
+    await save(store, MonthFetch((), {}, frozenset({GDC}), None), OCTOBER)
 
     response = await client.get(f"{PATH}?station=89070&{DAY}")
 
@@ -416,14 +357,16 @@ async def test_checked_empty_is_an_empty_success(
 async def test_a_range_across_two_months(client: httpx.AsyncClient, store: AsyncEngine) -> None:
     query = f"{PATH}?station=89064&start=2025-09-30T22:00:00Z&end=2025-10-01T02:00:00Z"
     await save(
-        store, MonthFetch((reading("2025-10-01T00:10:00Z"),), {JCI: JCI_NAME}, frozenset(), None)
+        store,
+        MonthFetch((reading("2025-10-01T00:10:00Z"),), {JCI: JCI_NAME}, frozenset(), None),
+        OCTOBER,
     )
 
     not_ready = await client.get(query)
     await save(
         store,
         MonthFetch((reading("2025-09-30T23:50:00Z"),), {JCI: JCI_NAME}, frozenset(), None),
-        window=SEPTEMBER,
+        SEPTEMBER,
     )
     ready = await client.get(query)
 
@@ -440,12 +383,12 @@ async def test_a_range_across_two_months(client: httpx.AsyncClient, store: Async
 async def test_route_reads_in_one_read_only_repeatable_read_snapshot(
     client: httpx.AsyncClient, store: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await save(store, recorded_october())
+    await save(store, recorded_october(), OCTOBER)
     settings: list[tuple[str, str]] = []
 
     async def inspecting_read(
         conn: AsyncConnection, station: StationId, time_range: TimeRange, fields: Sequence[Field]
-    ) -> Sequence[RowMapping]:
+    ) -> Sequence[Row[Any]]:
         current = (
             await conn.scalar(select(func.current_setting("transaction_isolation"))),
             await conn.scalar(select(func.current_setting("transaction_read_only"))),
@@ -465,7 +408,7 @@ async def test_route_reads_in_one_read_only_repeatable_read_snapshot(
 async def test_response_is_the_same_in_any_server_zone(
     client: httpx.AsyncClient, store: AsyncEngine
 ) -> None:
-    await save(store, recorded_october())
+    await save(store, recorded_october(), OCTOBER)
 
     response = await client.get(f"{PATH}?station=89070&station=89064&{REPEATED_HOUR}")
 
@@ -482,17 +425,7 @@ async def test_response_is_the_same_in_any_server_zone(
     ids=["unknown station", "empty range", "before history"],
 )
 async def test_refusals_need_no_database(query: str, code: str) -> None:
-    # Nothing listens on port 1: any connection attempt fails, so a 422 proves none was made.
-    app = create_app(api_settings("postgresql+psycopg://test:test@127.0.0.1:1/none"))
-    app.dependency_overrides[get_now] = lambda: NOW
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-            base_url="http://test",
-            trust_env=False,
-        ) as client,
-    ):
+    async with serving(app_at_now(api_settings(NO_DATABASE))) as client:
         response = await client.get(f"{PATH}?{query}")
 
     problem(response, 422, code)

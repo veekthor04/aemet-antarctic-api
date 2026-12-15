@@ -1,4 +1,4 @@
-"""`GET /v1/measurements`: raw ten-minute values from the store, in Europe/Madrid time.
+"""`GET /v1/measurements`: raw ten-minute values or Madrid-calendar means from the store.
 
 A row is a `dict`, not a model: it carries `datetime` and exactly the requested fields, nulls
 included, and a model with every field optional would either add unrequested keys or, with unset
@@ -12,6 +12,7 @@ from typing import Annotated, Final, Literal, get_origin
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, WithJsonSchema, field_validator
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aemet_antarctic.adapters.db.reads import (
     read_ledgers,
@@ -19,6 +20,7 @@ from aemet_antarctic.adapters.db.reads import (
     read_observations,
     read_snapshot,
 )
+from aemet_antarctic.core.aggregation import Bucket, Period, aggregate, madrid_months
 from aemet_antarctic.core.coverage import DataNotReadyError, check_supported, missing_windows
 from aemet_antarctic.core.local_time import (
     AmbiguousLocalTimeError,
@@ -31,6 +33,7 @@ from aemet_antarctic.core.local_time import (
 from aemet_antarctic.core.observations import STATION_NAMES, Field, StationId
 from aemet_antarctic.entrypoints.api.dependencies import Engine, Now, Settings
 from aemet_antarctic.entrypoints.api.problems import PROBLEM_RESPONSES
+from aemet_antarctic.settings import ApiSettings
 
 router = APIRouter(prefix="/v1", tags=["measurements"])
 
@@ -47,6 +50,9 @@ INSTANT_SCHEMA: Final = {
     "description": "YYYY-MM-DDTHH:MM:SS followed by Z, +HH:MM or -HH:MM; with no offset it is"
     " Europe/Madrid local time. Send the + of an offset as %2B.",
 }
+# Raw values, or one of the core's bucket periods.
+type Aggregation = Literal["none"] | Period
+AGGREGATIONS: Final = ("none", *Period)
 STATIONS_BY_KEY: Final = {station.value: station for station in StationId} | {
     name.casefold(): station for station, name in STATION_NAMES.items()
 }
@@ -102,7 +108,7 @@ class MeasurementsQuery(BaseModel):
     ]
     start: Annotated[AwareDatetime, WithJsonSchema(INSTANT_SCHEMA)]
     end: Annotated[AwareDatetime, WithJsonSchema(INSTANT_SCHEMA)]
-    aggregation: Literal["none"] = "none"
+    aggregation: Aggregation = "none"
     fields: Annotated[
         tuple[Field, ...],
         WithJsonSchema(
@@ -124,6 +130,15 @@ class MeasurementsQuery(BaseModel):
                 raise ValueError(f"unknown station {entry!r}: give a station id or name")
             stations.append(station)
         return tuple(dict.fromkeys(stations))
+
+    @field_validator("aggregation", mode="before")
+    @classmethod
+    def _aggregation(cls, value: str) -> str:
+        # One message listing every mode; the union alone would give one error per branch.
+        if value not in AGGREGATIONS:
+            listed = ", ".join(f"'{mode}'" for mode in AGGREGATIONS[:-1])
+            raise ValueError(f"Input should be {listed} or '{AGGREGATIONS[-1]}'")
+        return value
 
     @field_validator("fields", mode="before")
     @classmethod
@@ -170,18 +185,22 @@ SINGLE_VALUED: Final = tuple(
 )
 
 
+# A raw row's values, or an aggregated row's means, `expected` and per-field `samples`.
+type RowValue = AwareDatetime | float | int | dict[str, int] | None
+
+
 class StationMeasurements(BaseModel):
     """One station's rows; `station` is AEMET's name, null before any reading arrived."""
 
     station_id: StationId
     station: str | None
-    data: list[dict[str, AwareDatetime | float | None]]
+    data: list[dict[str, RowValue]]
 
 
 class Measurements(BaseModel):
     """The answer: the resolved range in Madrid time and each station's rows in time order."""
 
-    aggregation: Literal["none"]
+    aggregation: Aggregation
     start: AwareDatetime
     end: AwareDatetime
     fields: tuple[Field, ...]
@@ -200,6 +219,18 @@ async def _single_values_given_once(request: Request) -> None:
         )
 
 
+def _limit(aggregation: Aggregation, settings: ApiSettings) -> timedelta:
+    """The longest range `aggregation` may ask for: D11's limit per mode."""
+    match aggregation:
+        case "none":
+            days = settings.raw_limit_days
+        case Period.HOURLY:
+            days = settings.hourly_limit_days
+        case Period.DAILY | Period.MONTHLY:
+            days = settings.daily_limit_days
+    return timedelta(days=days)
+
+
 @router.get(
     "/measurements", responses=PROBLEM_RESPONSES, dependencies=[Depends(_single_values_given_once)]
 )
@@ -209,7 +240,7 @@ async def measurements(
     now: Now,
     settings: Settings,
 ) -> Measurements:
-    """Raw values for the stations over `[start, end)`, read in one snapshot of the store.
+    """Raw values or means for the stations over `[start, end)`, read in one snapshot of the store.
 
     Every input check runs before a connection is taken, so a refusal needs no database.
     """
@@ -218,7 +249,7 @@ async def measurements(
         time_range,
         history_start=settings.history_start,
         now=now,
-        limit=timedelta(days=settings.raw_limit_days),
+        limit=_limit(query.aggregation, settings),
     )
     async with read_snapshot(engine) as conn:
         ledgers = await read_ledgers(conn, query.station, time_range)
@@ -229,10 +260,7 @@ async def measurements(
             StationMeasurements(
                 station_id=station,
                 station=names.get(station),
-                data=[
-                    {"datetime": to_madrid(row["observed_at"])} | {f: row[f] for f in query.fields}
-                    for row in await read_observations(conn, station, time_range, query.fields)
-                ],
+                data=await _rows(conn, station, time_range, query),
             )
             for station in query.station
         ]
@@ -243,3 +271,34 @@ async def measurements(
         fields=query.fields,
         results=results,
     )
+
+
+async def _rows(
+    conn: AsyncConnection, station: StationId, time_range: TimeRange, query: MeasurementsQuery
+) -> list[dict[str, RowValue]]:
+    """The station's rows for the query: raw values, or one row per Madrid bucket."""
+    period = query.aggregation
+    if period == "none":
+        return [
+            {"datetime": to_madrid(row.observed_at)} | {f: getattr(row, f) for f in query.fields}
+            for row in await read_observations(conn, station, time_range, query.fields)
+        ]
+    data: list[dict[str, RowValue]] = []
+    # One Madrid month per read: no bucket spans two reads, memory holds one month's rows, and
+    # each await lets other requests run.
+    for month in madrid_months(time_range):
+        readings = await read_observations(conn, station, month, query.fields)
+        data.extend(_bucket_row(b) for b in aggregate(readings, month, period, query.fields))
+        del readings  # released before the next month's read, so one month is held at most
+    return data
+
+
+def _bucket_row(bucket: Bucket) -> dict[str, RowValue]:
+    """A bucket as a row: its Madrid start, each field's mean, `expected` and `samples`."""
+    # Copied pair by pair: to the type checker a `Field`-keyed mapping isn't a `str`-keyed one.
+    return {
+        "datetime": to_madrid(bucket.start),
+        **{field: mean for field, mean in bucket.means.items()},
+        "expected": bucket.expected,
+        "samples": {field: count for field, count in bucket.samples.items()},
+    }
