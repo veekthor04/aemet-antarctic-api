@@ -11,6 +11,11 @@ STATEMENT_TIMEOUT: Final = timedelta(seconds=30)
 POOL_WAIT: Final = timedelta(seconds=10)
 POOL_SIZE: Final = 5
 MAX_OVERFLOW: Final = 10  # connections opened beyond POOL_SIZE under load, closed when returned
+# The server probes an idle client after 60 s, then every 10 s, and ends its session after 3 missed
+# probes: a vanished machine's sync lock is released in about 90 s, not the usual two hours.
+KEEPALIVE_OPTIONS: Final = (
+    "-c tcp_keepalives_idle=60 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3"
+)
 
 
 def new_engine(
@@ -36,7 +41,7 @@ def new_engine(
         pool_timeout=pool_wait.total_seconds(),
         connect_args={
             "connect_timeout": seconds,
-            "options": f"-c statement_timeout={milliseconds}",
+            "options": f"-c statement_timeout={milliseconds} {KEEPALIVE_OPTIONS}",
         },
     )
     event.listen(engine.sync_engine, "connect", _set_utc_session)

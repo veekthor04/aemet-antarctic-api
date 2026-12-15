@@ -82,11 +82,12 @@ class Stack:
         return result.stdout.strip()
 
     def start(self) -> None:
-        # One build, under the two names compose expects for `api` and `migrate`.
+        # One build, under the names compose expects for the three services that share it.
         build_offline(REPO, f"{self.project}-api")
         self.tags.append(f"{self.project}-api")
-        docker("tag", f"{self.project}-api", f"{self.project}-migrate")
-        self.tags.append(f"{self.project}-migrate")
+        for service in ("migrate", "sync"):
+            docker("tag", f"{self.project}-api", f"{self.project}-{service}")
+            self.tags.append(f"{self.project}-{service}")
         self.compose("up", "--detach", "--no-build", timeout=300)
 
     def remove(self) -> None:
@@ -102,7 +103,7 @@ class Stack:
         return docker("inspect", "--format", f"{{{{.State.{field}}}}}", container)
 
     def images(self) -> str:
-        """The project's images (its built api and migrate images) still on the Docker host."""
+        """The project's images (one per built service) still on the Docker host."""
         result = subprocess.run(
             ["docker", "images", "--quiet", "--filter", f"reference={self.project}-*"],
             capture_output=True,
@@ -222,9 +223,35 @@ def test_api_receives_the_aggregate_limits() -> None:
     }
 
 
+DEFAULT_PASSWORD = "local-development-only"  # noqa: S105  # compose's documented local default
+
+
+@pytest.mark.parametrize(
+    ("given", "used"),
+    [({"POSTGRES_PASSWORD": "Chosen123"}, "Chosen123"), ({}, DEFAULT_PASSWORD),
+     ({"POSTGRES_PASSWORD": ""}, DEFAULT_PASSWORD)],
+    ids=["set", "unset", "empty"],
+)  # fmt: skip
+def test_database_password_reaches_the_server_and_every_client(
+    given: dict[str, str], used: str
+) -> None:
+    stack = Stack()
+    # A `DATABASE_URL` left in the shell by another project must not redirect the migrations.
+    stack.env |= given | {"DATABASE_URL": "postgresql+psycopg://other:other@elsewhere:5432/other"}
+
+    services = json.loads(stack.compose("config", "--format", "json"))["services"]
+
+    assert services["db"]["environment"]["POSTGRES_PASSWORD"] == used
+    url = f"postgresql+psycopg://aemet_antarctic:{used}@db:5432/aemet_antarctic"
+    clients = {"api", "migrate", "sync"}
+    assert {name: services[name]["environment"]["DATABASE_URL"] for name in clients} == (
+        dict.fromkeys(clients, url)
+    )
+
+
 def sync_settings(stack: Stack) -> dict[str, str | None]:
-    """The settings compose gives the one-shot `sync` container, from the resolved config."""
-    config = json.loads(stack.compose("--profile", "sync", "config", "--format", "json"))
+    """The settings compose gives the `sync` container, from the resolved config."""
+    config = json.loads(stack.compose("config", "--format", "json"))
     environment = config["services"].get("sync", {}).get("environment", {})
     return {name: environment.get(name) for name in ("AEMET_API_KEY", "HISTORY_START")}
 
@@ -243,10 +270,44 @@ def test_sync_without_a_key_gets_an_empty_one_refused_at_startup() -> None:
     assert sync_settings(Stack()) == {"AEMET_API_KEY": "", "HISTORY_START": "2025-01"}
 
 
-def test_plain_up_never_starts_the_sync() -> None:
+def test_plain_up_starts_every_service() -> None:
     services = json.loads(Stack().compose("config", "--format", "json"))["services"]
 
-    assert set(services) == {"api", "migrate", "db"}
+    assert set(services) == {"api", "migrate", "db", "sync"}
+
+
+def wait_for_schedule(stack: Stack, within_seconds: float = 60) -> str:
+    """The `sync` container's log once supercronic has taken over from the first run."""
+    deadline = time.monotonic() + within_seconds
+    while "read crontab" not in (log := stack.compose("logs", "--no-log-prefix", "sync")):
+        assert time.monotonic() < deadline, f"supercronic never started:\n{log}"
+        time.sleep(0.5)
+    return log
+
+
+def test_without_a_key_the_api_serves_and_the_schedule_waits(stack: Stack) -> None:
+    response = wait_for_liveness(
+        f"http://{stack.compose('port', 'api', '8000')}", within_seconds=30
+    )
+    log = wait_for_schedule(stack)
+
+    assert response.status_code == 200
+    assert "aemet_api_key" in log.split("read crontab")[0]  # the first run's refusal, then the wait
+    assert "sync run ended" not in log  # refused before the run, so AEMET was never called
+    assert stack.state("sync", "Status") == "running"
+
+
+def test_schedule_runs_the_sync_hourly_as_the_app_user(stack: Stack) -> None:
+    wait_for_schedule(stack)
+
+    stack.compose("exec", "-T", "sync", "supercronic", "-test", "crontab")  # fails if refused
+    crontab = stack.compose("exec", "-T", "sync", "cat", "crontab")
+    jobs = [line for line in crontab.splitlines() if line and not line.startswith("#")]
+    assert jobs == ["0 * * * * python -m aemet_antarctic.entrypoints.sync once"]
+    owners = stack.compose(
+        "exec", "-T", "sync", "sh", "-c", "stat -c %U /proc/$(pidof supercronic)"
+    )  # fmt: skip
+    assert owners == "app"
 
 
 def test_stack_leaves_no_image_behind() -> None:

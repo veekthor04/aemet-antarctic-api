@@ -1,0 +1,2 @@
+# The sync's schedule in compose, run by supercronic, which never overlaps runs of a job.
+0 * * * * python -m aemet_antarctic.entrypoints.sync once

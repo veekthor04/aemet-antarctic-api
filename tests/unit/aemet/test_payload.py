@@ -34,6 +34,21 @@ def test_rejects_row_before_window_start() -> None:
         parse_download(download, JANUARY, BOTH)
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [row(fhora="2026-01-31T23:50:00Z"), row(fhora="2026-02-01T00:10:00Z")],
+        [row(fhora="2026-03-10T00:00:00Z"), row(fhora="2026-03-10T00:10:00Z")],
+    ],
+    ids=["one slot after the end", "only a later month"],
+)
+def test_rejects_row_after_window_end(rows: list[dict[str, Any]]) -> None:
+    with pytest.raises(AemetContractError, match=r"download row \d fhora") as failure:
+        parse_download(body(*rows), JANUARY, BOTH)
+
+    assert "2026-0" not in str(failure.value)  # the field is named, its value never quoted
+
+
 def test_keeps_duplicate_with_matching_values_once() -> None:
     download = body(
         row(fhora="2026-01-10T00:00:00Z", temp="NaN"),

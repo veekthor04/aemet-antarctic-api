@@ -18,7 +18,7 @@ from aemet_antarctic.core.observations import MonthWindow, Observation, StationI
 from aemet_antarctic.entrypoints import sync
 from aemet_antarctic.entrypoints.sync import Ended, from_refusal, main
 from aemet_antarctic.logging import JsonFormatter
-from tests.api.builders import PATH, app_at_now, serving
+from tests.api.builders import PATH, app_at_now, problem, serving, window
 from tests.helpers import Postgres, api_settings, clear_environment
 from tests.sync.builders import (
     KEY,
@@ -159,6 +159,47 @@ async def test_open_month_covers_only_its_cutoff(engine: AsyncEngine, aemet: Fak
     november = [entry for entry in await ledger(engine) if entry[1] == NOVEMBER]
     assert november == [("89064", NOVEMBER, START, START), ("89070", NOVEMBER, START, START)]
     assert await names(engine) == {"89064": "JCI Estacion meteorologica", "89070": None}
+
+
+async def test_open_month_coverage_ends_on_a_whole_second_the_api_accepts(
+    engine: AsyncEngine, aemet: FakeAemet
+) -> None:
+    aemet.clock.now = datetime(2025, 11, 15, 12, 0, 30, 537474, tzinfo=UTC)
+
+    await run(engine, aemet)
+    settings = api_settings(engine.url.render_as_string(hide_password=False))
+    query = {"station": "89064", "start": "2025-11-15T10:00:00Z", "end": "2025-11-15T13:00:00Z"}
+    async with serving(app_at_now(settings)) as client:
+        not_ready = await client.get(PATH, params=query)
+        [missing] = problem(not_ready, 503, "data_not_ready")["windows"]
+        resent = await client.get(PATH, params=query | {"end": missing["start"]})
+
+    november = [entry[2] for entry in await ledger(engine) if entry[1] == NOVEMBER]
+    assert november == [datetime(2025, 11, 15, 12, 0, 30, tzinfo=UTC)] * 2
+    assert missing == window("89064", "2025-11-15T13:00:30+01:00", "2025-11-15T14:00:00+01:00")
+    assert resent.status_code == 200, resent.text
+
+
+async def test_run_in_a_months_first_second_leaves_that_month_to_the_next(
+    engine: AsyncEngine, aemet: FakeAemet
+) -> None:
+    earlier = datetime(2026, 11, 30, 23, 0, tzinfo=UTC)
+    async with engine.begin() as conn:
+        for month in (9, 10):
+            older = MonthWindow.of(2026, month)
+            fetch = MonthFetch((), {}, frozenset(StationId), None)
+            await save_month(conn, older, fetch, checked_until=older.end, now=earlier)
+    aemet.clock.now = datetime(2026, 12, 1, 0, 0, 0, 400000, tzinfo=UTC)
+
+    summary = await run(engine, aemet, history_start=date(2026, 10, 1))
+
+    assert summary is not None
+    assert (summary.ended, summary.exit_status, summary.checked) == (Ended.COMPLETE, 0, 1)
+    assert aemet.months == ["2026-11"]
+    november_end = datetime(2026, 12, 1, tzinfo=UTC)
+    assert [e[2] for e in await ledger(engine) if e[1] >= datetime(2026, 11, 1, tzinfo=UTC)] == [
+        november_end
+    ] * 2
 
 
 async def test_envelope_attempts_are_paced_with_retries(
@@ -325,6 +366,31 @@ async def test_malformed_month_is_skipped_and_later_months_continue(
     assert len(rows) == 303
     assert [e for e in await ledger(engine) if e[1] == NOVEMBER] == [
         ("89064", NOVEMBER, earlier, earlier)
+    ]
+
+
+async def test_wrong_month_answer_fails_the_month_and_keeps_its_coverage(
+    engine: AsyncEngine, aemet: FakeAemet
+) -> None:
+    earlier = datetime(2025, 11, 15, 10, 0, tzinfo=UTC)
+    async with engine.begin() as conn:
+        fetch = MonthFetch((), {}, frozenset(StationId), None)
+        await save_month(conn, MonthWindow.of(2025, 10), fetch, checked_until=NOVEMBER, now=earlier)
+    for month in ("2025-10", "2025-09"):  # one checked before, one never
+        aemet.envelopes[month] = [success_envelope(month)]
+        aemet.downloads[month] = ok(body(row("89064", "2026-01-10T00:00:00Z")))
+
+    summary = await run(engine, aemet)
+
+    assert summary is not None
+    assert (summary.ended, summary.exit_status) == (Ended.COMPLETE, 1)
+    assert summary.failed == (MonthWindow.of(2025, 10), MonthWindow.of(2025, 9))
+    assert await stored_rows(engine) == []
+    assert await ledger(engine) == [
+        ("89064", OCTOBER, NOVEMBER, earlier),
+        ("89064", NOVEMBER, START, START),
+        ("89070", OCTOBER, NOVEMBER, earlier),
+        ("89070", NOVEMBER, START, START),
     ]
 
 
@@ -524,10 +590,11 @@ def test_from_outside_the_history_is_a_usage_error(
     ("now", "refused"),
     [
         (datetime(2025, 11, 1, 0, 0, 0, tzinfo=UTC), True),  # nothing in November to check yet
+        (datetime(2025, 11, 1, 0, 0, 0, 400000, tzinfo=UTC), True),  # coverage is whole seconds
         (datetime(2025, 11, 1, 0, 0, 1, tzinfo=UTC), False),
     ],
 )
-def test_from_the_current_month_waits_for_its_first_instant_to_pass(
+def test_from_the_current_month_waits_for_its_first_second_to_pass(
     now: datetime, refused: bool
 ) -> None:
     refusal = from_refusal(date(2025, 11, 1), date(2025, 7, 1), now)

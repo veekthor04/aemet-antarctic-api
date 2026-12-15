@@ -8,19 +8,19 @@ A web API for historical weather from AEMET's two Spanish Antarctic stations, Ju
 AEMET → sync → PostgreSQL → API → callers
 ```
 
-A sync command copies AEMET's data into PostgreSQL. Requests are answered from there and never reach AEMET.
+A sync copies AEMET's data into PostgreSQL at start, then every hour. Requests are answered from there and never reach AEMET.
 
 ## Run it
 
 You need Docker and an [AEMET OpenData key](https://opendata.aemet.es/centrodedescargas/inicio). It's free; register with a personal e-mail address, as AEMET has blocked corporate ones.
 
 ```sh
-cp .env.example .env                    # then set AEMET_API_KEY in .env
-docker compose up --build -d            # PostgreSQL, the migrations, then the API
-docker compose run --rm --build sync    # loads 2025-01 to now: at least 4 minutes
+cp .env.example .env            # then set AEMET_API_KEY in .env
+docker compose up --build -d    # PostgreSQL, the migrations, the API and the sync
+docker compose logs -f sync     # the first load, 2025-01 to now: at least 4 minutes
 ```
 
-Now ask for the hourly temperature on 26 October 2025, when Madrid's clocks went back and the day had 25 hours:
+The load is done at the line `sync run ended`; press Ctrl+C to leave the log. Now ask for the hourly temperature on 26 October 2025, when Madrid's clocks went back and the day had 25 hours:
 
 ```sh
 curl 'http://127.0.0.1:8000/v1/measurements?station=89064&start=2025-10-26T00:00:00&end=2025-10-27T00:00:00&aggregation=hourly&fields=temperature'
@@ -79,19 +79,17 @@ The full contract is at [`/docs`](http://127.0.0.1:8000/docs) while the API runs
 | Refuse an ambiguous local time | A wrong hour costs a trader more than a clear error | The caller has to send an offset |
 | Means in plain Python, one month at a time | Memory stays bounded, the code is easy to read, and pandas isn't needed | Slower than SQL for long ranges; SQL is the next step if measurement says so |
 
-The [design document](docs/design.html) has the detail, including parts not built yet, such as the hourly schedule and freshness fields.
+The [design document](docs/design.html) has the detail, including parts not built yet, such as freshness fields.
 
 ## Run it day to day
 
-Running the sync again is safe: it picks up where the last run stopped and rechecks months that are due. To recheck everything from one UTC month on:
+The sync runs at minute 0 of every hour (`crontab`). Each run picks up where the last one stopped and rechecks months that are due. An extra run by hand is safe: only one runs at a time. To recheck everything from one UTC month on:
 
 ```sh
-docker compose run --rm --build sync python -m aemet_antarctic.entrypoints.sync once --from 2025-10
+docker compose exec sync python -m aemet_antarctic.entrypoints.sync once --from 2025-10
 ```
 
-A Madrid month starts an hour or two before the UTC one, so start one month earlier to cover all of it. `--from` can't go before `HISTORY_START`.
-
-Exit status 1 means someone should look.
+A Madrid month starts an hour or two before the UTC one, so start one month earlier to cover all of it. `--from` can't go before `HISTORY_START`. Without `--from`, it is an ordinary run. Exit status 1 means someone should look.
 
 - `/health/live`: the process is up.
 - `/health/ready`: the database answers and its schema is current. It doesn't check that data is loaded.
@@ -110,29 +108,31 @@ Every response carries its ID in `X-Request-ID` (`curl -i` shows it). To find th
 docker compose logs --no-log-prefix api | grep <id>
 ```
 
-A `500` has its traceback under the same ID. Every line the sync itself writes has the run's `run_id`, and the last one sums up the run; if another sync is running or AEMET's pause is active, a single line says there is nothing to do. Those lines go to your terminal and aren't kept, because `--rm` removes the container. `LOG_LEVEL=DEBUG` shows more; `WARNING` and `ERROR` hide the request lines, which are `INFO`.
+A `500` has its traceback under the same ID. Every line the sync itself writes has the run's `run_id`, and the last one sums up the run; if another sync is running or AEMET's pause is active, a single line says there is nothing to do. `docker compose logs sync` keeps the lines of the scheduled runs, among the scheduler's own; a run by hand writes only to your terminal. `LOG_LEVEL=DEBUG` shows more; `WARNING` and `ERROR` hide the request lines, which are `INFO`.
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | `422 invalid_input` | A parameter is wrong, or a local time happens twice or never | Read `detail`; it names the parameter |
 | `422 unsupported_range` | The range starts before `HISTORY_START`, ends in the future or is too long | Stay inside `supported`, or ask for less at a time |
-| `503 data_not_ready` | The sync hasn't checked part of the range; `windows` lists it | Run the sync, or end the range before the last run |
-| `503 storage_unavailable` | The database is down or too slow; on `/health/ready`, it may also be unmigrated (a data request then gets a `500`) | Retry after a few seconds; if it lasts, `docker compose up -d` |
+| `503 data_not_ready` | The sync hasn't checked part of the range; `windows` lists it | Wait for the first load or the next hourly run, or end the range where the first window starts |
+| `503 storage_unavailable` | The database is down or too slow; on `/health/ready`, it may also be unmigrated (a data request then gets a `500`) | Retry after a few seconds; if it lasts, `docker compose up --build -d` |
 | `500 internal_error` | A bug | Find its traceback with the `request_id` |
 | `404 not_found`, `405 method_not_allowed` | Wrong path, or wrong method | Check `/docs` |
-| The sync stops with an error naming `aemet_api_key` | No key is set | Set `AEMET_API_KEY` in `.env` |
-| The sync ends `auth_failed` | AEMET refused the key | Check the key, or request a new one |
-| The sync ends `paused` | AEMET asked for a long wait; syncs do nothing until it is over | Run it again later |
-| The sync ends `outage` | AEMET is down or kept failing | Run it again later |
+| The sync stops with an error naming `aemet_api_key` | No key is set | Set `AEMET_API_KEY` in `.env`, then `docker compose up --build -d` |
+| The sync ends `auth_failed` | AEMET refused the key | Check the key, or request a new one; then `docker compose up --build -d` |
+| The sync ends `paused` | AEMET asked for a long wait; syncs do nothing until it is over | Nothing: the first hourly run after the pause goes on |
+| The sync ends `outage` | AEMET is down or kept failing | Nothing: the next hourly run tries again |
+| `sync run ended` lists months in `failed` | AEMET's answer for them broke its contract, so nothing was stored for them | Read the warning above it; a later run tries them again |
 | `port is already allocated` or `address already in use` | Something else uses port 8000 | Set `API_PUBLISHED_PORT` in `.env` |
 
 ## Settings
 
-Set them in `.env`, then run `docker compose up -d`.
+Set them in `.env`, then run `docker compose up --build -d`.
 
 | Name | Default | Meaning |
 | --- | --- | --- |
 | `AEMET_API_KEY` | none | Your key. Only the sync needs it; the API never gets it |
+| `POSTGRES_PASSWORD` | `local-development-only` | The local database's password, letters and digits only. Set it before the first start: changing it doesn't change an existing database, and the services then can't connect |
 | `HISTORY_START` | `2025-01` | First month served and synced; `1988-06` at the earliest |
 | `RAW_LIMIT_DAYS` | `31` | Longest raw range; can only be lowered |
 | `HOURLY_LIMIT_DAYS` | `366` | Longest hourly range; can only be lowered |
@@ -140,7 +140,25 @@ Set them in `.env`, then run `docker compose up -d`.
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `API_PUBLISHED_PORT` | `8000` | The API's port on `127.0.0.1` |
 
-After moving `HISTORY_START` back, run `docker compose up -d`, then the sync, which takes 10 seconds or more per added month. A run starts no new month after 50 minutes; run it again to continue.
+After `HISTORY_START` moves back, the sync takes 10 seconds or more per added month. A run starts no new month after 50 minutes; the next one continues.
+
+## Run in production
+
+Compose is for local use. In production, run the same image three ways:
+
+| Run | When | Settings |
+| --- | --- | --- |
+| `alembic upgrade head` | Once before each release | `DATABASE_URL` |
+| The image's default command, the API on port 8000 | Always, one or more copies | `DATABASE_URL`, `HISTORY_START`, `LOG_LEVEL` and the three limits |
+| `python -m aemet_antarctic.entrypoints.sync once` | Every hour from the platform's scheduler, one at a time | `DATABASE_URL`, `AEMET_API_KEY`, `LOG_LEVEL` and the API's `HISTORY_START` |
+
+- **Secrets:** `DATABASE_URL` and the key come from a secret store. Only the sync gets the key.
+- **History:** without `HISTORY_START`, the image starts at `2005-01`, not compose's `2025-01`.
+- **Database:** a managed PostgreSQL with backups and an encrypted connection: end `DATABASE_URL` with `?sslmode=verify-full&sslrootcert=<the provider's CA file>`.
+- **Database users:** one that can only read for the API, one that reads and writes for the sync, and a privileged one for the migrations.
+- **Probes:** `/health/live` decides restarts, `/health/ready` decides traffic.
+- **Logs:** JSON on stdout, so a log collector needs no parser.
+- **Alert:** when no `sync run ended` line at `INFO` arrives for two hours. Keep the sync's `LOG_LEVEL` at `INFO` or `DEBUG`: `WARNING` and `ERROR` hide that line. A long pause AEMET asks for fires the alert too.
 
 ## Develop
 
@@ -157,6 +175,17 @@ brew install uv prek gitleaks    # pyproject.toml pins uv 0.12.3
 | `AEMET_API_KEY=... uv run --locked pytest -m live` | Opt-in check against the real AEMET; the gate leaves it out |
 | `./scripts/fingerprint.sh` | Stages everything and prints a fingerprint of the change, `specs/` left out |
 
+The code, with imports pointing inwards only (`entrypoints` → `adapters` → `core`):
+
+```text
+src/aemet_antarctic/
+  core/             time, coverage, planning and aggregation rules: no I/O
+  adapters/aemet/   the AEMET client and the checks on its answers
+  adapters/db/      PostgreSQL: tables, queries, the sync's lock and migrations
+  entrypoints/      the sync command
+  entrypoints/api/  the HTTP API: routes, errors and health checks
+```
+
 ## Limits and what's next
 
 About the data:
@@ -168,14 +197,13 @@ About the data:
 - Some readings arrive with every value missing. They are served as nulls.
 - A station missing from a combined answer is taken as having no data. AEMET doesn't document this.
 
-Left to a deployment: TLS, authentication and backups.
+Left to a deployment: TLS and authentication in front of the API.
 
 Next, in order, and what would trigger each:
 
-1. **An hourly schedule for the sync:** as soon as anyone relies on fresh data.
-2. **Freshness fields in the answer:** when callers need to know how old the data is.
-3. **A measurement at the largest ranges:** before heavy use. SQL means or a response cache follow only if it shows a need.
-4. **CI, and images pinned by digest:** when a second person commits.
-5. **Wind measures, such as the mean of wind speed cubed:** when the wind-farm study starts. Power grows with the cube of wind speed, so a plain mean understates it.
-6. **Metrics and alerts:** when someone is on call for the service.
-7. **The front end:** when people who don't call APIs need the data.
+1. **Freshness fields in the answer:** when callers need to know how old the data is.
+2. **A measurement at the largest ranges:** before heavy use. SQL means or a response cache follow only if it shows a need.
+3. **CI, and images pinned by digest:** when a second person commits.
+4. **Wind measures, such as the mean of wind speed cubed:** when the wind-farm study starts. Power grows with the cube of wind speed, so a plain mean understates it.
+5. **Metrics:** when someone is on call for the service.
+6. **The front end:** when people who don't call APIs need the data.

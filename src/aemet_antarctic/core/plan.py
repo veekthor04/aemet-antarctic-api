@@ -27,8 +27,10 @@ def configured_months(history_start: date, now: datetime) -> tuple[MonthWindow, 
     """Every UTC month from the one holding the first supported instant to now's, oldest first.
 
     The first is the one before `history_start`'s month: it holds that month's start in Madrid.
-    The current month is left out at its first instant, when nothing in it can be checked yet.
+    The current month is left out during its first second: coverage is kept in whole seconds, so
+    nothing in it can be recorded as checked yet.
     """
+    now = now.replace(microsecond=0)
     first = first_supported_instant(history_start)
     months = []
     month = MonthWindow.of(first.year, first.month)
