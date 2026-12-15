@@ -91,7 +91,7 @@ On PASS, give the owner the reviewer's hand-back as it is. If the owner asks for
 
 ## Hard rules
 
-- **Secrets:** never read, print or commit `.env` or any key. `.env.example` lists names only.
+- **Secrets:** never read, print or commit `.env` or any key. `.env.example` lists names, with descriptions and sample values in comments; never a real value.
 - **Never weaken a test to get a pass.** Changing a test's expected value needs a written reason in the commit message.
 - **No self-approval:** the builder never reviews its own work. Agents commit only on the owner's "ship"; only the owner merges.
 - **Scope:** build what the spec says. A decision that changes behaviour is a question for the owner, written in the spec's open questions. A cosmetic gap follows the nearest existing pattern.

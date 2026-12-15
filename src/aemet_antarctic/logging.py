@@ -1,6 +1,6 @@
 """Logging for every command: one JSON object per line on stdout, in UTC.
 
-Hand-written with the standard library (D40): no new dependency for a few lines of formatting.
+Hand-written with the standard library: no new dependency for a few lines of formatting.
 """
 
 import json
@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 from typing import Final, override
 
 # A record's own attributes; anything else on it was passed with `extra=` and becomes a key.
-STANDARD_ATTRIBUTES: Final = frozenset(logging.makeLogRecord({}).__dict__) | {"message"}
+# `color_message` is uvicorn's copy of the message with terminal colour codes.
+LEFT_OUT: Final = frozenset(logging.makeLogRecord({}).__dict__) | {"message", "color_message"}
 
 
 class JsonFormatter(logging.Formatter):
@@ -20,7 +21,7 @@ class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         # Extras first, so one named like a reserved key can never replace it (`logging` itself
         # refuses extras named like a record attribute, `exc_info` included).
-        entry = {k: v for k, v in record.__dict__.items() if k not in STANDARD_ATTRIBUTES}
+        entry = {k: v for k, v in record.__dict__.items() if k not in LEFT_OUT}
         entry |= {
             "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname,

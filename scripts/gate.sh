@@ -22,10 +22,4 @@ run mypy
 run coverage erase
 run coverage run -m pytest
 run coverage report
-core_statements=$(run coverage report --include='src/aemet_antarctic/core/*' |
-  awk '$1 == "TOTAL" { print $2 }')
-if [[ "$core_statements" == "0" ]]; then
-  echo "core/: no code yet, so its 100% coverage rule is not applicable"
-else
-  run coverage report --include='src/aemet_antarctic/core/*' --fail-under=100
-fi
+run coverage report --include='src/aemet_antarctic/core/*' --fail-under=100

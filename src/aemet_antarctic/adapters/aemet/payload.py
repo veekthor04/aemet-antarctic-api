@@ -77,7 +77,8 @@ def parse_download(
     """Map a download to observations sorted by station then time, and each station's name.
 
     AEMET's end bound is inclusive, so a row at the window's end is dropped; it belongs to the
-    next window. Rows repeated with the same values are kept once.
+    next window. A row after the end is a contract error, like one before the start. Rows repeated
+    with the same values are kept once.
     """
     names: dict[StationId, str] = {}
     kept: dict[tuple[StationId, datetime], Observation] = {}
