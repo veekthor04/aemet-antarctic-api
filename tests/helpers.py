@@ -201,4 +201,6 @@ def api_settings(database_url: str) -> ApiSettings:
         database_url=SecretStr(database_url),
         history_start=date(2025, 1, 1),
         raw_limit_days=31,
+        hourly_limit_days=366,
+        daily_limit_days=3653,
     )

@@ -184,12 +184,14 @@ def test_measurements_answers_from_the_store(stack: Stack) -> None:
     assert (response.status_code, response.json()["code"]) == (503, "data_not_ready")
 
 
-def range_settings(stack: Stack) -> dict[str, str | None]:
+def range_settings(
+    stack: Stack, names: tuple[str, ...] = ("HISTORY_START", "RAW_LIMIT_DAYS")
+) -> dict[str, str | None]:
     """The range settings compose gives the `api` container, from the resolved config."""
     environment = json.loads(stack.compose("config", "--format", "json"))["services"]["api"][
         "environment"
     ]
-    return {name: environment.get(name) for name in ("HISTORY_START", "RAW_LIMIT_DAYS")}
+    return {name: environment.get(name) for name in names}
 
 
 def test_api_receives_the_operators_range_settings() -> None:
@@ -201,6 +203,23 @@ def test_api_receives_the_operators_range_settings() -> None:
 
 def test_range_settings_default_for_a_quick_local_run() -> None:
     assert range_settings(Stack()) == {"HISTORY_START": "2025-01", "RAW_LIMIT_DAYS": "31"}
+
+
+AGGREGATE_LIMITS = ("HOURLY_LIMIT_DAYS", "DAILY_LIMIT_DAYS")
+
+
+def test_api_receives_the_aggregate_limits() -> None:
+    lowered = Stack()
+    lowered.env |= {"HOURLY_LIMIT_DAYS": "7", "DAILY_LIMIT_DAYS": "30"}
+
+    assert range_settings(lowered, AGGREGATE_LIMITS) == {
+        "HOURLY_LIMIT_DAYS": "7",
+        "DAILY_LIMIT_DAYS": "30",
+    }
+    assert range_settings(Stack(), AGGREGATE_LIMITS) == {
+        "HOURLY_LIMIT_DAYS": "366",
+        "DAILY_LIMIT_DAYS": "3653",
+    }
 
 
 def sync_settings(stack: Stack) -> dict[str, str | None]:

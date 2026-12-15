@@ -87,6 +87,37 @@ def test_range_settings_at_their_bounds_are_accepted(
     ApiSettings()
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("HOURLY_LIMIT_DAYS", "0"),
+        ("HOURLY_LIMIT_DAYS", "367"),
+        ("DAILY_LIMIT_DAYS", "0"),
+        ("DAILY_LIMIT_DAYS", "3654"),
+    ],
+)
+def test_aggregate_limits_are_bounded(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match=name.lower()):
+        ApiSettings()
+
+
+def test_aggregate_limits_default_to_the_designs_and_can_be_lowered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    defaults = ApiSettings()
+    monkeypatch.setenv("HOURLY_LIMIT_DAYS", "7")
+    monkeypatch.setenv("DAILY_LIMIT_DAYS", "1")
+
+    lowered = ApiSettings()
+
+    assert (defaults.hourly_limit_days, defaults.daily_limit_days) == (366, 3653)
+    assert (lowered.hourly_limit_days, lowered.daily_limit_days) == (7, 1)
+
+
 def test_database_url_is_never_shown() -> None:
     assert "password" not in repr(ApiSettings())
 

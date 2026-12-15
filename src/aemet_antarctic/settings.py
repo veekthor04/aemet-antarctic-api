@@ -15,6 +15,9 @@ EARLIEST_HISTORY: Final = date(1988, 6, 1)
 LATEST_HISTORY: Final = date(9999, 11, 1)
 DEFAULT_HISTORY_START: Final = date(2005, 1, 1)
 MAX_RAW_LIMIT_DAYS: Final = 31  # the design's raw limit; raw rows are read whole into memory
+# The design's aggregate limits, which are also the ceilings: an operator may only lower them.
+MAX_HOURLY_LIMIT_DAYS: Final = 366
+MAX_DAILY_LIMIT_DAYS: Final = 3653  # daily and monthly
 
 
 class LogLevel(StrEnum):
@@ -59,6 +62,8 @@ class ApiSettings(BaseSettings):
     database_url: SecretStr
     history_start: HistoryStart = DEFAULT_HISTORY_START
     raw_limit_days: int = Field(31, ge=1, le=MAX_RAW_LIMIT_DAYS)
+    hourly_limit_days: int = Field(MAX_HOURLY_LIMIT_DAYS, ge=1, le=MAX_HOURLY_LIMIT_DAYS)
+    daily_limit_days: int = Field(MAX_DAILY_LIMIT_DAYS, ge=1, le=MAX_DAILY_LIMIT_DAYS)
 
 
 class SyncSettings(BaseSettings):

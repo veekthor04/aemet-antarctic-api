@@ -55,7 +55,10 @@ async def test_one_snapshot_for_coverage_and_rows(postgres: Postgres) -> None:
             committed = (
                 await read_ledgers(fresh, [JCI], DAY),
                 await read_names(fresh, [JCI]),
-                [dict(row) for row in await read_observations(fresh, JCI, DAY, [Field.WIND_SPEED])],
+                [
+                    row._asdict()
+                    for row in await read_observations(fresh, JCI, DAY, [Field.WIND_SPEED])
+                ],
             )
     finally:
         await engine.dispose()
